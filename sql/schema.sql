@@ -1,0 +1,265 @@
+-- ============================================================
+-- 基于 AI Agent 的智能设备运维管理系统  数据库结构
+-- MySQL 8.0 / utf8mb4
+-- ============================================================
+CREATE DATABASE IF NOT EXISTS ai_ops DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE ai_ops;
+
+SET FOREIGN_KEY_CHECKS = 0;
+DROP TABLE IF EXISTS alert_record;
+DROP TABLE IF EXISTS alert_rule;
+DROP TABLE IF EXISTS ai_message;
+DROP TABLE IF EXISTS ai_conversation;
+DROP TABLE IF EXISTS knowledge_chunk;
+DROP TABLE IF EXISTS knowledge_doc;
+DROP TABLE IF EXISTS device_metric;
+DROP TABLE IF EXISTS work_order_part;
+DROP TABLE IF EXISTS work_order_log;
+DROP TABLE IF EXISTS work_order;
+DROP TABLE IF EXISTS spare_part;
+DROP TABLE IF EXISTS device;
+DROP TABLE IF EXISTS device_category;
+DROP TABLE IF EXISTS sys_user_role;
+DROP TABLE IF EXISTS sys_role;
+DROP TABLE IF EXISTS sys_user;
+SET FOREIGN_KEY_CHECKS = 1;
+
+-- ---------- 用户 / 角色 / RBAC ----------
+CREATE TABLE sys_user (
+  id           BIGINT       NOT NULL AUTO_INCREMENT COMMENT '用户ID',
+  username     VARCHAR(50)  NOT NULL COMMENT '登录名',
+  password     VARCHAR(100) NOT NULL COMMENT 'BCrypt 密码',
+  real_name    VARCHAR(50)  NOT NULL COMMENT '姓名',
+  phone        VARCHAR(20)  DEFAULT NULL COMMENT '手机号',
+  worker_no    VARCHAR(30)  DEFAULT NULL COMMENT '工号',
+  status       TINYINT      NOT NULL DEFAULT 1 COMMENT '1启用 0停用',
+  created_at   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_user_username (username)
+) ENGINE=InnoDB COMMENT='系统用户';
+
+CREATE TABLE sys_role (
+  id          BIGINT      NOT NULL AUTO_INCREMENT,
+  code        VARCHAR(30) NOT NULL COMMENT 'ADMIN/DISPATCHER/ENGINEER/OPERATOR',
+  name        VARCHAR(50) NOT NULL,
+  description VARCHAR(200) DEFAULT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_role_code (code)
+) ENGINE=InnoDB COMMENT='系统角色';
+
+CREATE TABLE sys_user_role (
+  user_id BIGINT NOT NULL,
+  role_id BIGINT NOT NULL,
+  PRIMARY KEY (user_id, role_id)
+) ENGINE=InnoDB COMMENT='用户-角色关联';
+
+-- ---------- 设备与备件 ----------
+CREATE TABLE device_category (
+  id          BIGINT      NOT NULL AUTO_INCREMENT,
+  code        VARCHAR(30) NOT NULL,
+  name        VARCHAR(50) NOT NULL,
+  description VARCHAR(200) DEFAULT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_category_code (code)
+) ENGINE=InnoDB COMMENT='设备类别';
+
+CREATE TABLE device (
+  id                      BIGINT       NOT NULL AUTO_INCREMENT,
+  device_no               VARCHAR(40)  NOT NULL COMMENT '设备编号',
+  name                    VARCHAR(80)  NOT NULL COMMENT '设备名称',
+  category_id             BIGINT       NOT NULL COMMENT '设备类别',
+  model                   VARCHAR(60)  DEFAULT NULL COMMENT '规格型号',
+  manufacturer            VARCHAR(80)  DEFAULT NULL COMMENT '制造厂商',
+  location                VARCHAR(80)  DEFAULT NULL COMMENT '安装位置',
+  status                  VARCHAR(20)  NOT NULL DEFAULT '正常' COMMENT '正常/维修中/停用',
+  purchase_date           DATE         DEFAULT NULL COMMENT '购置日期',
+  run_hours               INT          NOT NULL DEFAULT 0 COMMENT '累计运行小时',
+  maintenance_cycle_days  INT          NOT NULL DEFAULT 90 COMMENT '维保周期(天)',
+  last_maintenance_date   DATE         DEFAULT NULL COMMENT '上次维保日期',
+  qr_code                 VARCHAR(255) DEFAULT NULL COMMENT '二维码内容(设备编号)',
+  remark                  VARCHAR(255) DEFAULT NULL,
+  created_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_device_no (device_no),
+  KEY idx_device_category (category_id),
+  KEY idx_device_status (status)
+) ENGINE=InnoDB COMMENT='设备台账';
+
+CREATE TABLE spare_part (
+  id            BIGINT       NOT NULL AUTO_INCREMENT,
+  part_no       VARCHAR(40)  NOT NULL COMMENT '备件编码',
+  name          VARCHAR(80)  NOT NULL COMMENT '备件名称',
+  model         VARCHAR(60)  DEFAULT NULL,
+  stock         INT          NOT NULL DEFAULT 0 COMMENT '当前库存',
+  safety_stock  INT          NOT NULL DEFAULT 5 COMMENT '安全库存',
+  unit          VARCHAR(10)  NOT NULL DEFAULT '件',
+  location      VARCHAR(60)  DEFAULT NULL COMMENT '库位',
+  created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_part_no (part_no)
+) ENGINE=InnoDB COMMENT='备品备件';
+
+CREATE TABLE device_metric (
+  id            BIGINT        NOT NULL AUTO_INCREMENT,
+  device_id     BIGINT        NOT NULL,
+  metric_key    VARCHAR(40)   NOT NULL COMMENT '指标键，如 vibration/temperature/pressure/current/run_hours',
+  metric_name   VARCHAR(50)   NOT NULL COMMENT '指标名称',
+  metric_value  DECIMAL(12,2) NOT NULL,
+  unit          VARCHAR(20)   DEFAULT NULL,
+  collected_at  DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_metric_device (device_id, metric_key)
+) ENGINE=InnoDB COMMENT='设备运行参数（结构化数值数据）';
+
+-- ---------- 工单 ----------
+CREATE TABLE work_order (
+  id             BIGINT       NOT NULL AUTO_INCREMENT,
+  order_no       VARCHAR(32)  NOT NULL COMMENT '工单号',
+  title          VARCHAR(120) NOT NULL,
+  description    TEXT         NOT NULL COMMENT '故障描述',
+  image_url      VARCHAR(255) DEFAULT NULL COMMENT '现场照片URL',
+  device_id      BIGINT       NOT NULL,
+  fault_type     VARCHAR(50)  DEFAULT NULL COMMENT '故障类型',
+  urgency        VARCHAR(10)  NOT NULL DEFAULT '中' COMMENT '低/中/高',
+  status         VARCHAR(20)  NOT NULL DEFAULT '待派单' COMMENT '待派单/待接单/维修中/待验收/已归档/已取消',
+  reporter_id    BIGINT       NOT NULL,
+  assignee_id    BIGINT       DEFAULT NULL,
+  created_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  assigned_at    DATETIME     DEFAULT NULL,
+  accepted_at    DATETIME     DEFAULT NULL,
+  completed_at   DATETIME     DEFAULT NULL,
+  archived_at    DATETIME     DEFAULT NULL,
+  repair_result  TEXT         DEFAULT NULL COMMENT '维修过程与结果',
+  repair_hours   DECIMAL(6,2) DEFAULT NULL COMMENT '维修工时(小时)',
+  cancel_reason  VARCHAR(255) DEFAULT NULL,
+  updated_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_order_no (order_no),
+  KEY idx_order_status (status),
+  KEY idx_order_device (device_id),
+  KEY idx_order_assignee (assignee_id),
+  KEY idx_order_created (created_at)
+) ENGINE=InnoDB COMMENT='运维工单';
+
+CREATE TABLE work_order_log (
+  id            BIGINT       NOT NULL AUTO_INCREMENT,
+  order_id      BIGINT       NOT NULL,
+  action        VARCHAR(30)  NOT NULL COMMENT 'CREATE/ASSIGN/ACCEPT/COMPLETE/ARCHIVE/CANCEL',
+  operator_id   BIGINT       DEFAULT NULL,
+  operator_name VARCHAR(50)  DEFAULT NULL,
+  detail        VARCHAR(500) DEFAULT NULL,
+  created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_log_order (order_id)
+) ENGINE=InnoDB COMMENT='工单流转日志';
+
+CREATE TABLE work_order_part (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  order_id    BIGINT       NOT NULL,
+  part_id     BIGINT       NOT NULL,
+  part_name   VARCHAR(80)  NOT NULL,
+  quantity    INT          NOT NULL DEFAULT 1,
+  unit_price  DECIMAL(10,2) NOT NULL DEFAULT 0,
+  created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_order_part_order (order_id)
+) ENGINE=InnoDB COMMENT='工单备件消耗';
+
+-- ---------- 知识库 ----------
+CREATE TABLE knowledge_doc (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  title       VARCHAR(150) NOT NULL,
+  source_type VARCHAR(20)  NOT NULL DEFAULT '设备手册' COMMENT '设备手册/历史工单/专家经验',
+  file_name   VARCHAR(150) DEFAULT NULL,
+  content     LONGTEXT     NOT NULL,
+  chunk_count INT          NOT NULL DEFAULT 0,
+  indexed     TINYINT      NOT NULL DEFAULT 0 COMMENT '1已索引 0未索引',
+  created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB COMMENT='知识文档（非结构化文本）';
+
+CREATE TABLE knowledge_chunk (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  doc_id      BIGINT       NOT NULL,
+  chunk_index INT          NOT NULL,
+  content     TEXT         NOT NULL,
+  char_count  INT          NOT NULL DEFAULT 0,
+  created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_chunk_doc (doc_id)
+) ENGINE=InnoDB COMMENT='知识切片';
+
+-- ---------- AI 对话 ----------
+CREATE TABLE ai_conversation (
+  id         BIGINT       NOT NULL AUTO_INCREMENT,
+  user_id    BIGINT       NOT NULL,
+  title      VARCHAR(120) NOT NULL DEFAULT '新对话',
+  created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_conv_user (user_id)
+) ENGINE=InnoDB COMMENT='AI 诊断会话';
+
+CREATE TABLE ai_message (
+  id              BIGINT       NOT NULL AUTO_INCREMENT,
+  conversation_id BIGINT       NOT NULL,
+  role            VARCHAR(12)  NOT NULL COMMENT 'user/assistant',
+  content         LONGTEXT     NOT NULL,
+  citations       LONGTEXT     DEFAULT NULL COMMENT 'JSON 引用数组',
+  rewritten_query VARCHAR(500) DEFAULT NULL,
+  route           VARCHAR(300) DEFAULT NULL,
+  duration_ms     INT          DEFAULT NULL,
+  created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_msg_conv (conversation_id)
+) ENGINE=InnoDB COMMENT='AI 诊断消息';
+
+-- ---------- 规则预警 ----------
+CREATE TABLE alert_rule (
+  id          BIGINT        NOT NULL AUTO_INCREMENT,
+  rule_code   VARCHAR(40)   NOT NULL COMMENT '规则编码',
+  rule_name   VARCHAR(80)   NOT NULL COMMENT '规则名称',
+  rule_type   VARCHAR(20)   NOT NULL DEFAULT 'metric' COMMENT 'metric=指标阈值 / maintenance=维保逾期',
+  metric_key  VARCHAR(40)   DEFAULT NULL COMMENT 'device_metric.metric_key',
+  operator    VARCHAR(4)    NOT NULL DEFAULT '>' COMMENT '阈值比较符 > < >= <=',
+  warn_value  DECIMAL(12,2) DEFAULT NULL COMMENT '警告阈值',
+  crit_value  DECIMAL(12,2) DEFAULT NULL COMMENT '严重阈值',
+  unit        VARCHAR(20)   DEFAULT NULL,
+  enabled     TINYINT       NOT NULL DEFAULT 1 COMMENT '1启用 0停用',
+  description VARCHAR(255)  DEFAULT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_rule_code (rule_code),
+  KEY idx_rule_metric (metric_key)
+) ENGINE=InnoDB COMMENT='预警规则';
+
+CREATE TABLE alert_record (
+  id            BIGINT        NOT NULL AUTO_INCREMENT,
+  alert_no      VARCHAR(32)   NOT NULL COMMENT '预警编号',
+  device_id     BIGINT        NOT NULL,
+  device_name   VARCHAR(80)   NOT NULL,
+  rule_code     VARCHAR(40)   NOT NULL,
+  rule_name     VARCHAR(80)   NOT NULL,
+  metric_key    VARCHAR(40)   DEFAULT NULL,
+  metric_name   VARCHAR(50)   DEFAULT NULL,
+  metric_value  DECIMAL(12,2) DEFAULT NULL COMMENT '触发时的指标值',
+  unit          VARCHAR(20)   DEFAULT NULL,
+  threshold     DECIMAL(12,2) DEFAULT NULL COMMENT '触发时命中的阈值',
+  level         VARCHAR(10)   NOT NULL DEFAULT '警告' COMMENT '警告/严重',
+  status        VARCHAR(10)   NOT NULL DEFAULT '未处理' COMMENT '未处理/已处理/已忽略',
+  message       VARCHAR(255)  NOT NULL,
+  triggered_at  DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  handled_by    BIGINT        DEFAULT NULL,
+  handler_name  VARCHAR(50)   DEFAULT NULL,
+  handled_at    DATETIME      DEFAULT NULL,
+  handle_note   VARCHAR(255)  DEFAULT NULL,
+  created_at    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_alert_no (alert_no),
+  KEY idx_alert_device (device_id),
+  KEY idx_alert_status (status),
+  KEY idx_alert_rule (rule_code, device_id)
+) ENGINE=InnoDB COMMENT='预警记录';

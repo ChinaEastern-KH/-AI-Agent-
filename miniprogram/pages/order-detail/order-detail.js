@@ -1,0 +1,177 @@
+const { get, post } = require('../../utils/request')
+const { STATUS_TAG, ACTION_LABELS, hasRole } = require('../../utils/dict')
+
+Page({
+  data: {
+    id: null,
+    order: null,
+    detail: null,
+    user: null,
+    tagClass: 'tag-gray',
+    logs: [],
+    canAccept: false,
+    canComplete: false,
+    canArchive: false,
+    canCancel: false,
+    showComplete: false,
+    repairResult: '',
+    repairHours: '1',
+    spareParts: [],
+    submitting: false
+  },
+
+  onLoad(options) {
+    this.setData({ id: options.id, user: wx.getStorageSync('aiops_user') || {} })
+  },
+
+  onShow() {
+    if (!wx.getStorageSync('aiops_token')) {
+      wx.reLaunch({ url: '/pages/login/login' })
+      return
+    }
+    if (this.data.id) this.load()
+  },
+
+  onPullDownRefresh() {
+    this.load().finally(() => wx.stopPullDownRefresh())
+  },
+
+  async load() {
+    try {
+      const detail = await get('/work-orders/' + this.data.id)
+      const user = this.data.user
+      const isAdmin = hasRole(user, 'ADMIN')
+      const isDispatcher = hasRole(user, 'DISPATCHER')
+      const isAssignee = detail.assigneeId && user.id === detail.assigneeId
+      const logs = (detail.logs || []).map((l) => Object.assign({}, l, { actionLabel: ACTION_LABELS[l.action] || l.action }))
+      this.setData({
+        detail,
+        tagClass: STATUS_TAG[detail.status] || 'tag-gray',
+        logs,
+        canAccept: detail.status === '待接单' && (isAdmin || isAssignee),
+        canComplete: detail.status === '维修中' && (isAdmin || isAssignee),
+        canArchive: detail.status === '待验收' && (isAdmin || isDispatcher),
+        canCancel: ['待派单', '待接单'].indexOf(detail.status) >= 0 && (isAdmin || isDispatcher)
+      })
+    } catch (e) { /* ignore */ }
+  },
+
+  // ---- 接单 ----
+  accept() {
+    wx.showModal({
+      title: '接单确认',
+      content: '确认接单并开始维修？接单后设备状态同步置为维修中。',
+      success: async (res) => {
+        if (!res.confirm) return
+        try {
+          await post(`/work-orders/${this.data.id}/accept`, {})
+          wx.showToast({ title: '接单成功', icon: 'success' })
+          this.load()
+        } catch (e) { /* ignore */ }
+      }
+    })
+  },
+
+  // ---- 完成维修 ----
+  async openComplete() {
+    this.setData({ showComplete: true, repairResult: '', repairHours: '1' })
+    try {
+      const list = await get('/spare-parts')
+      this.setData({
+        spareParts: list.map((p) => ({ id: p.id, name: p.name, unit: p.unit, stock: p.stock, qty: 0 }))
+      })
+    } catch (e) { /* ignore */ }
+  },
+
+  noop() {},
+
+  closeComplete() {
+    this.setData({ showComplete: false })
+  },
+
+  onRepairInput(e) {
+    this.setData({ repairResult: e.detail.value })
+  },
+
+  onHoursInput(e) {
+    this.setData({ repairHours: e.detail.value })
+  },
+
+  minusPart(e) {
+    const idx = e.currentTarget.dataset.idx
+    const parts = this.data.spareParts
+    if (parts[idx].qty > 0) parts[idx].qty -= 1
+    this.setData({ spareParts: parts })
+  },
+
+  plusPart(e) {
+    const idx = e.currentTarget.dataset.idx
+    const parts = this.data.spareParts
+    if (parts[idx].qty < parts[idx].stock) parts[idx].qty += 1
+    else wx.showToast({ title: '不能超过库存', icon: 'none' })
+    this.setData({ spareParts: parts })
+  },
+
+  async submitComplete() {
+    const { repairResult, repairHours, spareParts, submitting } = this.data
+    if (submitting) return
+    if (!repairResult.trim()) { wx.showToast({ title: '请填写维修过程与结果', icon: 'none' }); return }
+    const parts = spareParts.filter((p) => p.qty > 0).map((p) => ({ partId: p.id, quantity: p.qty }))
+    this.setData({ submitting: true })
+    try {
+      await post(`/work-orders/${this.data.id}/complete`, {
+        repairResult: repairResult.trim(),
+        repairHours: Number(repairHours) || 0,
+        parts
+      })
+      wx.showToast({ title: '已提交验收', icon: 'success' })
+      this.setData({ showComplete: false })
+      this.load()
+    } catch (e) { /* ignore */ } finally {
+      this.setData({ submitting: false })
+    }
+  },
+
+  // ---- 归档 ----
+  archive() {
+    wx.showModal({
+      title: '验收归档',
+      content: '确认验收通过并归档？归档后设备状态恢复为正常。',
+      success: async (res) => {
+        if (!res.confirm) return
+        try {
+          await post(`/work-orders/${this.data.id}/archive`, {})
+          wx.showToast({ title: '已归档', icon: 'success' })
+          this.load()
+        } catch (e) { /* ignore */ }
+      }
+    })
+  },
+
+  // ---- 取消 ----
+  cancel() {
+    wx.showModal({
+      title: '取消工单',
+      editable: true,
+      placeholderText: '请填写取消原因',
+      success: async (res) => {
+        if (!res.confirm) return
+        try {
+          await post(`/work-orders/${this.data.id}/cancel`, { reason: res.content || '' })
+          wx.showToast({ title: '工单已取消', icon: 'success' })
+          this.load()
+        } catch (e) { /* ignore */ }
+      }
+    })
+  },
+
+  // ---- AI 辅助诊断 ----
+  aiAsk() {
+    const d = this.data.detail
+    wx.setStorageSync('ai_prefill', {
+      deviceId: d.deviceId,
+      q: `设备${d.deviceName}故障：${d.title}。现象：${d.description} 可能的原因和排查步骤是什么？`
+    })
+    wx.switchTab({ url: '/pages/ai/ai' })
+  }
+})

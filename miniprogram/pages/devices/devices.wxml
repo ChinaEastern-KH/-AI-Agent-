@@ -1,0 +1,19 @@
+<view class="page-wrap">
+  <view class="search-bar">
+    <input class="search-input" placeholder="搜索设备名称 / 编号 / 型号" placeholder-class="placeholder" value="{{keyword}}" bindinput="onInput" confirm-type="search" bindconfirm="search" />
+    <view class="search-btn" bindtap="search">搜索</view>
+  </view>
+
+  <view wx:for="{{list}}" wx:key="id" class="card dev-card" data-id="{{item.id}}" bindtap="goReport">
+    <view class="row between">
+      <view class="dev-name">{{item.name}}</view>
+      <view class="tag {{item.tagClass}}">{{item.status}}</view>
+    </view>
+    <view class="muted dev-meta">{{item.deviceNo}} · {{item.categoryName}} · {{item.model}}</view>
+    <view class="muted dev-meta">位置：{{item.location}} · 累计运行 {{item.runHours}} h</view>
+    <view class="dev-action">发现问题？点击上报故障 ›</view>
+  </view>
+
+  <view wx:if="{{!loading && list.length === 0}}" class="empty">没有找到匹配的设备</view>
+  <view wx:if="{{loading}}" class="empty">加载中…</view>
+</view>

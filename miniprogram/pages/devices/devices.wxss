@@ -1,0 +1,6 @@
+.search-bar { display: flex; align-items: center; gap: 16rpx; margin-bottom: 20rpx; }
+.search-input { flex: 1; background: #fff; border-radius: 14rpx; padding: 18rpx 22rpx; font-size: 28rpx; border: 2rpx solid #eadfd0; height: 44rpx; }
+.search-btn { background: #8c1d25; color: #fff; padding: 20rpx 30rpx; border-radius: 14rpx; font-size: 28rpx; }
+.dev-name { font-size: 32rpx; font-weight: 700; }
+.dev-meta { margin-top: 10rpx; }
+.dev-action { margin-top: 14rpx; color: #8c1d25; font-size: 24rpx; font-weight: 600; }

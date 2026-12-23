@@ -1,0 +1,64 @@
+<view class="home-page">
+  <view class="hero">
+    <view class="hero-hello">您好，{{user.realName || ''}}</view>
+    <view class="hero-role">{{roleName}}<text wx:if="{{user.workerNo}}"> · 工号 {{user.workerNo}}</text></view>
+    <view class="hero-stats">
+      <view class="hero-stat">
+        <view class="hero-num">{{summary.deviceTotal}}</view>
+        <view class="hero-label">设备总数</view>
+      </view>
+      <view class="hero-stat">
+        <view class="hero-num">{{summary.deviceRepairing}}</view>
+        <view class="hero-label">维修中设备</view>
+      </view>
+      <view class="hero-stat">
+        <view class="hero-num">{{summary.orderActive}}</view>
+        <view class="hero-label">在办工单</view>
+      </view>
+    </view>
+  </view>
+
+  <view class="page-wrap">
+    <view class="card">
+      <view class="card-title">快捷功能</view>
+      <view class="grid">
+        <view class="grid-item" bindtap="scanReport">
+          <view class="grid-icon icon-red">扫</view>
+          <view class="grid-text">扫码报修</view>
+        </view>
+        <view class="grid-item" bindtap="goReport">
+          <view class="grid-icon icon-gold">报</view>
+          <view class="grid-text">故障上报</view>
+        </view>
+        <view class="grid-item" bindtap="goDevices">
+          <view class="grid-icon icon-blue">设</view>
+          <view class="grid-text">设备台账</view>
+        </view>
+        <view class="grid-item" bindtap="goOrders">
+          <view class="grid-icon icon-green">单</view>
+          <view class="grid-text">工单管理</view>
+        </view>
+        <view class="grid-item" bindtap="goAi">
+          <view class="grid-icon icon-purple">AI</view>
+          <view class="grid-text">AI 诊断</view>
+        </view>
+      </view>
+    </view>
+
+    <view class="card">
+      <view class="row between">
+        <view class="card-title" style="margin-bottom: 0;">{{todoTitle}}</view>
+        <view class="muted" bindtap="goOrders">查看全部 ›</view>
+      </view>
+      <view wx:if="{{todoList.length === 0}}" class="empty" style="padding: 40rpx 0;">暂无待处理工单</view>
+      <view wx:for="{{todoList}}" wx:key="id" class="order-item" data-id="{{item.id}}" bindtap="goDetail">
+        <view class="row between">
+          <view class="order-title">{{item.title}}</view>
+          <view class="tag {{item.tagClass}}">{{item.status}}</view>
+        </view>
+        <view class="muted order-meta">{{item.deviceName}} · {{item.orderNo}}</view>
+        <view class="muted order-meta">{{item.createdAt}}<text wx:if="{{item.assigneeName}}"> · 负责人 {{item.assigneeName}}</text></view>
+      </view>
+    </view>
+  </view>
+</view>

@@ -1,0 +1,22 @@
+.home-page { min-height: 100vh; padding-bottom: 30rpx; }
+.hero { background: linear-gradient(135deg, #5b141b 0%, #8c1d25 60%, #a9792f 130%); padding: 40rpx 32rpx 70rpx; color: #fff; border-bottom-left-radius: 36rpx; border-bottom-right-radius: 36rpx; }
+.hero-hello { font-size: 40rpx; font-weight: 700; }
+.hero-role { margin-top: 10rpx; font-size: 24rpx; color: #f1dcc8; }
+.hero-stats { display: flex; margin-top: 34rpx; background: rgba(255, 255, 255, 0.12); border-radius: 20rpx; padding: 22rpx 0; }
+.hero-stat { flex: 1; text-align: center; }
+.hero-num { font-size: 44rpx; font-weight: 800; }
+.hero-label { font-size: 22rpx; color: #f1dcc8; margin-top: 4rpx; }
+.page-wrap { padding: 24rpx; margin-top: -30rpx; }
+.grid { display: flex; flex-wrap: wrap; }
+.grid-item { width: 33.33%; display: flex; flex-direction: column; align-items: center; padding: 18rpx 0; }
+.grid-icon { width: 88rpx; height: 88rpx; border-radius: 24rpx; color: #fff; font-size: 34rpx; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.icon-red { background: linear-gradient(135deg, #8c1d25, #c0392b); }
+.icon-gold { background: linear-gradient(135deg, #a9792f, #d6a655); }
+.icon-blue { background: linear-gradient(135deg, #2f5da8, #5a7fb5); }
+.icon-green { background: linear-gradient(135deg, #2f6b46, #4f9d63); }
+.icon-purple { background: linear-gradient(135deg, #6b48a0, #8e7cc3); }
+.grid-text { margin-top: 12rpx; font-size: 25rpx; color: #3b312a; }
+.order-item { padding: 20rpx 0; border-bottom: 2rpx solid #f1e9dd; }
+.order-item:last-child { border-bottom: none; }
+.order-title { font-size: 28rpx; font-weight: 600; flex: 1; margin-right: 12rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.order-meta { margin-top: 8rpx; font-size: 23rpx; }

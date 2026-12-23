@@ -1,0 +1,49 @@
+<view class="ai-page">
+  <view class="ai-top">
+    <view class="flex1">
+      <picker mode="selector" range="{{deviceNames}}" value="{{deviceIndex}}" bindchange="onDeviceChange">
+        <view class="ai-device">关联设备：{{deviceNames[deviceIndex]}} ▾</view>
+      </picker>
+    </view>
+    <view class="ai-new" bindtap="newChat">新对话</view>
+  </view>
+
+  <scroll-view scroll-y class="ai-body" scroll-into-view="{{scrollTo}}" scroll-with-animation>
+    <view wx:if="{{messages.length === 0}}" class="ai-empty">
+      <view class="ai-logo">AI</view>
+      <view class="ai-empty-title">设备故障诊断 · 知识库问答</view>
+      <view class="muted ai-empty-sub">基于设备手册、点检规程与历史维修案例的 RAG 检索增强生成，回答附带引用来源，可结合设备运行参数分析。</view>
+      <view class="ai-suggest" wx:for="{{suggestions}}" wx:key="*this" data-q="{{item}}" bindtap="tapSuggestion">{{item}}</view>
+    </view>
+
+    <view wx:for="{{messages}}" wx:key="*this" id="m{{index}}" class="msg {{item.role === 'user' ? 'msg-user' : 'msg-ai'}}">
+      <view class="msg-avatar">{{item.role === 'user' ? '我' : 'AI'}}</view>
+      <view class="msg-content">
+        <view class="msg-bubble">
+          <view wx:if="{{item.metaText}}" class="msg-meta">{{item.metaText}}</view>
+          <view wx:if="{{item.rewritten}}" class="msg-rewritten">查询重写：{{item.rewritten}}</view>
+          <text class="msg-text" user-select>{{item.content}}</text>
+          <view wx:if="{{item.citations.length}}" class="cites">
+            <view class="cites-title">引用来源</view>
+            <view class="cite" wx:for="{{item.citations}}" wx:for-item="c" wx:for-index="ci">
+              <view class="cite-head">[{{ci + 1}}] {{c.title}}</view>
+              <view class="muted">{{c.sourceType}} · 混合得分 {{c.hybridScore}}</view>
+              <view class="cite-body">{{c.snippet}}</view>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <view wx:if="{{asking}}" class="msg msg-ai">
+      <view class="msg-avatar">AI</view>
+      <view class="msg-bubble"><text class="msg-text">正在检索知识库并生成诊断建议…</text></view>
+    </view>
+    <view style="height: 20rpx;"></view>
+  </scroll-view>
+
+  <view class="ai-input">
+    <textarea class="ai-textarea" auto-height maxlength="300" placeholder="描述故障现象或提问，如：1号空压机排气温度超过 100℃ 是什么原因？" placeholder-class="placeholder" value="{{question}}" bindinput="onInput" />
+    <view class="ai-send {{asking || !question ? 'ai-send-disabled' : ''}}" bindtap="send">{{asking ? '…' : '发送'}}</view>
+  </view>
+</view>

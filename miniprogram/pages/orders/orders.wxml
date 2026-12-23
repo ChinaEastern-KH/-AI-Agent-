@@ -1,0 +1,27 @@
+<view class="orders-page">
+  <scroll-view scroll-x class="tabs" enable-flex>
+    <view wx:for="{{tabs}}" wx:key="*this" class="tab {{status === item ? 'tab-active' : ''}}" data-status="{{item}}" bindtap="switchTab">{{item}}</view>
+  </scroll-view>
+
+  <view wx:if="{{isEngineer}}" class="mine-bar">
+    <text class="muted">只看指派给我的工单</text>
+    <switch checked="{{mineOnly}}" color="#8c1d25" bindchange="toggleMine" />
+  </view>
+
+  <view class="page-wrap" style="padding-top: 14rpx;">
+    <view wx:for="{{list}}" wx:key="id" class="card order-card" data-id="{{item.id}}" bindtap="goDetail">
+      <view class="row between">
+        <view class="order-title">{{item.title}}</view>
+        <view class="tag {{item.tagClass}}">{{item.status}}</view>
+      </view>
+      <view class="muted order-meta">{{item.deviceName}} · {{item.faultType}} · 紧急度 {{item.urgency}}</view>
+      <view class="muted order-meta">{{item.orderNo}} · {{item.createdAt}}</view>
+      <view class="muted order-meta">上报人 {{item.reporterName}} · 负责人 {{item.assigneeName || '未指派'}}</view>
+    </view>
+
+    <view wx:if="{{loaded && list.length === 0}}" class="empty">该状态下暂无工单</view>
+    <view wx:if="{{loading}}" class="empty">加载中…</view>
+  </view>
+
+  <view class="fab" bindtap="goReport">＋ 报修</view>
+</view>

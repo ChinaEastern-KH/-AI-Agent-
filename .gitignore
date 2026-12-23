@@ -1,0 +1,18 @@
+# 运行期与构建产物
+.runtime/
+backend/target/
+backend/uploads/
+frontend/node_modules/
+frontend/dist/
+ai-service/data/vectors.json
+ai-service/.env
+__pycache__/
+*.pyc
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# 微信开发者工具
+miniprogram/project.private.config.json

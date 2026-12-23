@@ -1,0 +1,35 @@
+<view class="mine-page">
+  <view class="mine-head">
+    <view class="mine-avatar">{{avatar}}</view>
+    <view>
+      <view class="mine-name">{{user.realName}}</view>
+      <view class="mine-role">{{roleName}}</view>
+    </view>
+  </view>
+
+  <view class="page-wrap" style="margin-top: -40rpx;">
+    <view class="card">
+      <view class="card-title">账号信息</view>
+      <view class="info-row"><text class="info-label">用户名</text><text class="info-value">{{user.username}}</text></view>
+      <view class="info-row"><text class="info-label">工号</text><text class="info-value">{{user.workerNo || '-'}}</text></view>
+      <view class="info-row"><text class="info-label">手机号</text><text class="info-value">{{user.phone || '-'}}</text></view>
+      <view class="info-row"><text class="info-label">角色</text><text class="info-value">{{roleName}}</text></view>
+    </view>
+
+    <view class="card" wx:if="{{status}}">
+      <view class="card-title">AI 服务状态</view>
+      <view class="info-row"><text class="info-label">状态</text><text class="info-value">{{serviceText}}</text></view>
+      <view class="info-row"><text class="info-label">检索模型</text><text class="info-value">{{status.embedder}}</text></view>
+      <view class="info-row"><text class="info-label">向量库</text><text class="info-value">{{status.vectorBackend}}（{{status.chunks}} 个切片）</text></view>
+      <view class="info-row"><text class="info-label">生成模式</text><text class="info-value">{{status.llm}}</text></view>
+    </view>
+
+    <view class="card">
+      <view class="card-title">关于系统</view>
+      <view class="about-text">基于 AI Agent 的智能设备运维管理系统 · 软件工程毕业设计</view>
+      <view class="about-text muted">管理后台：浏览器访问 http://127.0.0.1:5173 · 后端接口：http://127.0.0.1:8080</view>
+    </view>
+
+    <button class="btn-plain" bindtap="logout">退出登录</button>
+  </view>
+</view>

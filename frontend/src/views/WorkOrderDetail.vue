@@ -1,0 +1,353 @@
+<template>
+  <div class="page" v-loading="loading">
+    <div class="panel head-panel">
+      <div class="head-row">
+        <div>
+          <el-button link type="primary" @click="$router.push('/work-orders')">← 返回工单列表</el-button>
+          <h2 class="wo-title">
+            {{ order.title }}
+            <el-tag :type="STATUS_TAG_TYPE[order.status] || 'info'" style="margin-left: 10px">{{ STATUS_LABELS[order.status] || order.status }}</el-tag>
+            <el-tag :type="URGENCY_TAG_TYPE[order.urgency] || 'info'" effect="plain" style="margin-left: 6px">紧急度 {{ order.urgency }}</el-tag>
+          </h2>
+          <div class="muted">工单号 <span class="mono">{{ order.orderNo }}</span> · 上报于 {{ order.createdAt }}</div>
+        </div>
+        <div class="head-actions">
+          <el-button @click="aiAssist" :loading="aiLoading">AI 诊断建议</el-button>
+          <el-button v-if="canAssign" type="primary" @click="openAssign">派单</el-button>
+          <el-button v-if="canAccept" type="primary" @click="doAccept">接单</el-button>
+          <el-button v-if="canComplete" type="primary" @click="openComplete">完成维修</el-button>
+          <el-button v-if="canArchive" type="success" @click="doArchive">验收归档</el-button>
+          <el-button v-if="canCancel" type="danger" plain @click="openCancel">取消工单</el-button>
+        </div>
+      </div>
+
+      <el-alert v-if="order.status === '已取消'" type="error" :closable="false" style="margin-top: 12px"
+        :title="`工单已取消${order.cancelReason ? '：' + order.cancelReason : ''}`" />
+      <el-steps v-else :active="stepActive" align-center finish-status="success" style="margin-top: 18px">
+        <el-step title="待派单" :description="order.createdAt || ''" />
+        <el-step title="待接单" :description="order.assignedAt || ''" />
+        <el-step title="维修中" :description="order.acceptedAt || ''" />
+        <el-step title="待验收" :description="order.completedAt || ''" />
+        <el-step title="已归档" :description="order.archivedAt || ''" />
+      </el-steps>
+    </div>
+
+    <div class="grid-main">
+      <div class="panel">
+        <h3 class="panel-title">故障信息</h3>
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="故障设备">
+            <el-link type="primary" @click="$router.push('/devices')">{{ order.deviceName }}（{{ order.deviceNo }}）</el-link>
+          </el-descriptions-item>
+          <el-descriptions-item label="设备位置">{{ order.deviceLocation }}</el-descriptions-item>
+          <el-descriptions-item label="故障类型">{{ order.faultType || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="上报人">{{ order.reporterName }}</el-descriptions-item>
+          <el-descriptions-item label="负责人">{{ order.assigneeName || '未指派' }}</el-descriptions-item>
+          <el-descriptions-item label="维修工时">{{ order.repairHours != null ? order.repairHours + ' h' : '-' }}</el-descriptions-item>
+          <el-descriptions-item label="故障描述" :span="2">
+            <div class="pre-wrap">{{ order.description }}</div>
+          </el-descriptions-item>
+          <el-descriptions-item v-if="order.repairResult" label="维修过程与结果" :span="2">
+            <div class="pre-wrap">{{ order.repairResult }}</div>
+          </el-descriptions-item>
+        </el-descriptions>
+
+        <template v-if="order.imageUrl">
+          <h3 class="panel-title" style="margin-top: 18px">现场照片</h3>
+          <el-image :src="order.imageUrl" :preview-src-list="[order.imageUrl]" fit="cover" class="scene-img" />
+        </template>
+
+        <h3 class="panel-title" style="margin-top: 18px">使用备件</h3>
+        <el-table :data="order.parts || []" size="small" border empty-text="本次维修未登记备件消耗">
+          <el-table-column prop="partName" label="备件名称" min-width="150">
+            <template #default="{ row }">{{ row.partName || partMap[row.partId]?.name || ('备件 #' + row.partId) }}</template>
+          </el-table-column>
+          <el-table-column prop="quantity" label="数量" width="90" />
+          <el-table-column prop="unit" label="单位" width="80">
+            <template #default="{ row }">{{ row.unit || partMap[row.partId]?.unit }}</template>
+          </el-table-column>
+        </el-table>
+
+        <template v-if="order.metrics && order.metrics.length">
+          <h3 class="panel-title" style="margin-top: 18px">设备当前运行参数</h3>
+          <el-table :data="order.metrics" size="small" border>
+            <el-table-column prop="metricName" label="指标" />
+            <el-table-column label="数值">
+              <template #default="{ row }"><b>{{ row.metricValue }} {{ row.unit }}</b></template>
+            </el-table-column>
+            <el-table-column prop="collectedAt" label="采集时间" width="165" />
+          </el-table>
+        </template>
+      </div>
+
+      <div class="panel">
+        <h3 class="panel-title">处理记录</h3>
+        <el-timeline>
+          <el-timeline-item
+            v-for="log in order.logs || []"
+            :key="log.id"
+            :timestamp="log.createdAt"
+            :type="LOG_TYPES[log.action] || 'primary'"
+            placement="top"
+          >
+            <div class="log-title">{{ ACTION_LABELS[log.action] || log.action }} · {{ log.operatorName }}</div>
+            <div class="log-detail" v-if="log.detail">{{ log.detail }}</div>
+          </el-timeline-item>
+        </el-timeline>
+      </div>
+    </div>
+
+    <!-- 派单 -->
+    <el-dialog v-model="assignVisible" title="派发工单" width="420px">
+      <el-form label-width="90px">
+        <el-form-item label="维修工程师">
+          <el-select v-model="assignForm.assigneeId" placeholder="选择工程师" style="width: 100%">
+            <el-option v-for="e in engineers" :key="e.id" :label="`${e.realName}（${e.username}）`" :value="e.id" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="assignVisible = false">取消</el-button>
+        <el-button type="primary" :loading="acting" @click="doAssign">确认派单</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 完成维修 -->
+    <el-dialog v-model="completeVisible" title="填写维修记录" width="620px">
+      <el-form label-width="96px">
+        <el-form-item label="维修过程与结果" required>
+          <el-input v-model="completeForm.repairResult" type="textarea" :rows="4" placeholder="填写故障原因、处理步骤、更换部件、修复后验证情况" />
+        </el-form-item>
+        <el-form-item label="维修工时(h)">
+          <el-input-number v-model="completeForm.repairHours" :min="0" :max="200" :step="0.5" :precision="1" />
+        </el-form-item>
+        <el-form-item label="消耗备件">
+          <div style="width: 100%">
+            <div v-for="(p, idx) in completeForm.parts" :key="idx" class="part-row">
+              <el-select v-model="p.partId" placeholder="选择备件" style="flex: 1" @change="(v) => onPartSelect(idx, v)">
+                <el-option v-for="sp in spareParts" :key="sp.id" :label="`${sp.name}（库存 ${sp.stock} ${sp.unit}）`" :value="sp.id" :disabled="sp.stock <= 0" />
+              </el-select>
+              <el-input-number v-model="p.quantity" :min="1" :max="p.max || 99" style="width: 120px" />
+              <el-button link type="danger" @click="completeForm.parts.splice(idx, 1)">移除</el-button>
+            </div>
+            <el-button size="small" @click="completeForm.parts.push({ partId: null, quantity: 1, max: 99 })">+ 添加备件</el-button>
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="completeVisible = false">取消</el-button>
+        <el-button type="primary" :loading="acting" @click="doComplete">提交维修结果</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 取消 -->
+    <el-dialog v-model="cancelVisible" title="取消工单" width="440px">
+      <el-input v-model="cancelReason" type="textarea" :rows="3" placeholder="请填写取消原因" />
+      <template #footer>
+        <el-button @click="cancelVisible = false">返回</el-button>
+        <el-button type="danger" :loading="acting" @click="doCancel">确认取消</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- AI 建议 -->
+    <el-dialog v-model="aiVisible" title="AI 诊断建议（仅供参考）" width="700px">
+      <div v-if="aiResult" class="ai-box">
+        <div class="muted" style="margin-bottom: 8px">
+          模式：{{ aiResult.mode || '-' }} <span v-if="aiResult.cached">· 命中缓存</span>
+          <span v-if="aiResult.duration_ms">· 耗时 {{ aiResult.duration_ms }} ms</span>
+        </div>
+        <div class="pre-wrap ai-answer">{{ aiResult.answer }}</div>
+        <div v-if="(aiResult.citations || []).length" class="cite-list">
+          <div class="cite-title">知识来源</div>
+          <div v-for="(c, i) in aiResult.citations" :key="i" class="cite-item">
+            <b>[{{ i + 1 }}] {{ c.title }}</b>
+            <span class="muted"> · 相关度 {{ c.score ?? c.hybrid_score ?? '-' }}</span>
+            <div class="muted cite-text">{{ (c.content || '').slice(0, 120) }}…</div>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="aiVisible = false">关闭</el-button>
+        <el-button type="primary" @click="$router.push({ path: '/ai', query: { deviceId: order.deviceId, q: order.title } })">前往 AI 诊断页继续追问</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { useUserStore, STATUS_LABELS, STATUS_TAG_TYPE, URGENCY_TAG_TYPE, ACTION_LABELS } from '../stores/user'
+import {
+  getWorkOrder, assignWorkOrder, acceptWorkOrder, completeWorkOrder, archiveWorkOrder, cancelWorkOrder,
+  getEngineers, getSpareParts, askAi
+} from '../api'
+
+const route = useRoute()
+const router = useRouter()
+const store = useUserStore()
+const LOG_TYPES = { CREATE: 'danger', ASSIGN: 'warning', ACCEPT: 'primary', COMPLETE: 'primary', ARCHIVE: 'success', CANCEL: 'info' }
+const STEP_INDEX = { 待派单: 0, 待接单: 1, 维修中: 2, 待验收: 3, 已归档: 5 }
+
+const loading = ref(false)
+const acting = ref(false)
+const order = reactive({})
+const partMap = reactive({})
+
+const stepActive = computed(() => STEP_INDEX[order.status] ?? 0)
+const isMe = (id) => order.assigneeId && store.user?.id === order.assigneeId
+const canAssign = computed(() => order.status === '待派单' && store.hasRole('ADMIN', 'DISPATCHER'))
+const canAccept = computed(() => order.status === '待接单' && (store.isAdmin || isMe()))
+const canComplete = computed(() => order.status === '维修中' && (store.isAdmin || isMe()))
+const canArchive = computed(() => order.status === '待验收' && store.hasRole('ADMIN', 'DISPATCHER'))
+const canCancel = computed(() => ['待派单', '待接单'].includes(order.status) && store.hasRole('ADMIN', 'DISPATCHER'))
+
+const assignVisible = ref(false)
+const engineers = ref([])
+const assignForm = reactive({ assigneeId: null })
+
+const completeVisible = ref(false)
+const spareParts = ref([])
+const completeForm = reactive({ repairResult: '', repairHours: 1, parts: [] })
+
+const cancelVisible = ref(false)
+const cancelReason = ref('')
+
+const aiVisible = ref(false)
+const aiLoading = ref(false)
+const aiResult = ref(null)
+
+async function load() {
+  loading.value = true
+  try {
+    const data = await getWorkOrder(route.params.id)
+    Object.keys(order).forEach((k) => delete order[k])
+    Object.assign(order, data)
+    if ((data.parts || []).length) {
+      try {
+        const list = await getSpareParts()
+        list.forEach((p) => { partMap[p.id] = p })
+      } catch (e) { /* ignore */ }
+    }
+  } finally {
+    loading.value = false
+  }
+}
+
+async function openAssign() {
+  assignForm.assigneeId = null
+  assignVisible.value = true
+  if (!engineers.value.length) {
+    try { engineers.value = await getEngineers() } catch (e) { /* ignore */ }
+  }
+}
+
+async function doAssign() {
+  if (!assignForm.assigneeId) { ElMessage.warning('请选择维修工程师'); return }
+  acting.value = true
+  try {
+    await assignWorkOrder(order.id, assignForm.assigneeId)
+    ElMessage.success('派单成功，等待工程师接单')
+    assignVisible.value = false
+    await load()
+  } finally { acting.value = false }
+}
+
+async function doAccept() {
+  await ElMessageBox.confirm('确认接单？接单后工单进入「维修中」，设备状态同步置为维修中。', '接单确认', { type: 'info' })
+  acting.value = true
+  try {
+    await acceptWorkOrder(order.id)
+    ElMessage.success('接单成功')
+    await load()
+  } finally { acting.value = false }
+}
+
+async function openComplete() {
+  completeForm.repairResult = ''
+  completeForm.repairHours = 1
+  completeForm.parts = []
+  completeVisible.value = true
+  try { spareParts.value = await getSpareParts() } catch (e) { /* ignore */ }
+}
+
+function onPartSelect(idx, partId) {
+  const sp = spareParts.value.find((p) => p.id === partId)
+  completeForm.parts[idx].max = sp ? sp.stock : 99
+}
+
+async function doComplete() {
+  if (!completeForm.repairResult.trim()) { ElMessage.warning('请填写维修过程与结果'); return }
+  const parts = completeForm.parts.filter((p) => p.partId && p.quantity > 0).map((p) => ({ partId: p.partId, quantity: p.quantity }))
+  acting.value = true
+  try {
+    await completeWorkOrder(order.id, { repairResult: completeForm.repairResult, repairHours: completeForm.repairHours, parts })
+    ElMessage.success('维修结果已提交，工单进入待验收')
+    completeVisible.value = false
+    await load()
+  } finally { acting.value = false }
+}
+
+async function doArchive() {
+  await ElMessageBox.confirm('确认验收通过并归档？归档后设备状态将恢复为正常。', '验收归档', { type: 'success' })
+  acting.value = true
+  try {
+    await archiveWorkOrder(order.id)
+    ElMessage.success('工单已归档')
+    await load()
+  } finally { acting.value = false }
+}
+
+function openCancel() {
+  cancelReason.value = ''
+  cancelVisible.value = true
+}
+
+async function doCancel() {
+  acting.value = true
+  try {
+    await cancelWorkOrder(order.id, cancelReason.value)
+    ElMessage.success('工单已取消')
+    cancelVisible.value = false
+    await load()
+  } finally { acting.value = false }
+}
+
+async function aiAssist() {
+  aiResult.value = null
+  aiVisible.value = true
+  aiLoading.value = true
+  try {
+    const question = `设备${order.deviceName || ''}故障：${order.title}。现象：${order.description || ''} 可能的原因和排查步骤是什么？`
+    aiResult.value = await askAi({ question, deviceId: order.deviceId })
+  } catch (e) {
+    aiVisible.value = false
+  } finally {
+    aiLoading.value = false
+  }
+}
+
+watch(() => route.params.id, (v) => { if (v) load() })
+onMounted(load)
+</script>
+
+<style scoped>
+.head-panel { padding-bottom: 22px; }
+.head-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.wo-title { margin: 10px 0 6px; font-size: 20px; display: flex; align-items: center; flex-wrap: wrap; }
+.head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.grid-main { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.pre-wrap { white-space: pre-wrap; line-height: 1.75; word-break: break-word; }
+.scene-img { width: 260px; height: 180px; border-radius: 10px; border: 1px solid #eadfd0; }
+.log-title { font-weight: 600; font-size: 13.5px; }
+.log-detail { margin-top: 4px; font-size: 12.5px; color: #6b5f54; line-height: 1.6; white-space: pre-wrap; }
+.part-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.ai-box { max-height: 60vh; overflow-y: auto; }
+.ai-answer { background: #faf7f2; border: 1px solid #eadfd0; border-radius: 10px; padding: 14px 16px; font-size: 13.5px; }
+.cite-list { margin-top: 14px; }
+.cite-title { font-weight: 700; margin-bottom: 6px; color: #5b141b; }
+.cite-item { padding: 8px 10px; border-left: 3px solid #c99a4b; background: #fcf9f4; margin-bottom: 6px; font-size: 12.5px; }
+.cite-text { margin-top: 2px; line-height: 1.6; }
+@media (max-width: 1200px) { .grid-main { grid-template-columns: 1fr; } }
+</style>

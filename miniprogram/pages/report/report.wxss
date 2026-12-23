@@ -1,0 +1,7 @@
+.req { color: #c0392b; }
+.urgency-row { display: flex; gap: 16rpx; }
+.urgency-item { flex: 1; text-align: center; padding: 16rpx 0; border-radius: 14rpx; background: #faf7f2; border: 2rpx solid #eadfd0; color: #5b4d41; font-size: 28rpx; }
+.urgency-active { background: #8c1d25; border-color: #8c1d25; color: #fff; font-weight: 600; }
+.upload-box { width: 180rpx; height: 180rpx; border-radius: 16rpx; background: #faf7f2; border: 2rpx dashed #d6c6b0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.upload-plus { font-size: 60rpx; color: #b3a89c; }
+.upload-img { width: 180rpx; height: 180rpx; }

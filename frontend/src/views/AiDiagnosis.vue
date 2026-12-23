@@ -1,0 +1,302 @@
+<template>
+  <div class="ai-page">
+    <!-- 会话列表 -->
+    <div class="panel conv-panel">
+      <div class="conv-head">
+        <h3 class="panel-title" style="margin: 0">会话记录</h3>
+        <el-button size="small" type="primary" @click="newChat">+ 新对话</el-button>
+      </div>
+      <div class="conv-list">
+        <div
+          v-for="c in conversations"
+          :key="c.id"
+          class="conv-item"
+          :class="{ active: c.id === currentConvId }"
+          @click="openConv(c.id)"
+        >
+          <div class="conv-title">{{ c.title }}</div>
+          <div class="conv-meta">
+            <span>{{ c.updatedAt }}</span>
+            <span class="conv-del" @click.stop="removeConv(c.id)">删除</span>
+          </div>
+        </div>
+        <el-empty v-if="!conversations.length" description="暂无会话" :image-size="60" />
+      </div>
+    </div>
+
+    <!-- 对话区 -->
+    <div class="panel chat-panel">
+      <div class="chat-status">
+        <div>
+          <b>AI 智能诊断助手</b>
+          <span class="muted" style="margin-left: 10px" v-if="status">
+            向量库：{{ status.vectorBackend }} · Embedding：{{ shortEmbedder }} · 切片 {{ status.chunks }} 个
+            <template v-if="status.graph?.connected"> · 图谱：Neo4j {{ status.graph.nodes }} 节点 / {{ status.graph.relationships }} 关系</template>
+            <template v-else> · 图谱：未连接（已降级）</template>
+          </span>
+        </div>
+        <el-tag :type="status?.healthy ? 'success' : 'danger'" size="small">{{ status?.healthy ? 'AI 在线' : 'AI 离线' }}</el-tag>
+      </div>
+
+      <div class="chat-body" ref="chatBody">
+        <div v-if="!messages.length" class="empty-chat">
+          <div class="empty-logo">AI</div>
+          <h3>设备故障诊断 · 知识库问答</h3>
+          <p class="muted">基于设备手册、点检规程与历史维修案例的知识图谱增强 RAG，回答附带引用来源，可结合设备实时运行参数分析。</p>
+          <div class="suggest">
+            <span class="suggest-chip" v-for="q in SUGGESTIONS" :key="q" @click="ask(q)">{{ q }}</span>
+          </div>
+        </div>
+
+        <div v-for="(m, idx) in messages" :key="idx" class="msg" :class="m.role">
+          <div class="msg-avatar">{{ m.role === 'user' ? '我' : 'AI' }}</div>
+          <div class="msg-content">
+            <div class="msg-bubble">
+              <div v-if="m.role === 'assistant' && m.meta" class="msg-meta">
+                <span v-if="m.meta.route">路由：{{ m.meta.route }}</span>
+                <span v-if="m.meta.durationMs">耗时 {{ m.meta.durationMs }} ms</span>
+                <span v-if="m.meta.cached">命中缓存</span>
+              </div>
+              <div v-if="m.meta?.rewritten && m.role === 'assistant'" class="rewritten">查询重写：{{ m.meta.rewritten }}</div>
+              <div class="msg-text">{{ m.content }}</div>
+              <div v-if="m.role === 'assistant' && m.meta?.graphFacts && m.meta.graphFacts.length" class="graph-facts">
+                <div class="graph-title">知识图谱关联（Neo4j）</div>
+                <div class="graph-list">
+                  <span v-for="(g, gi) in m.meta.graphFacts" :key="gi" class="graph-chip">
+                    {{ g.subject }} <i>—{{ g.relation }}→</i> {{ g.object }}
+                  </span>
+                </div>
+              </div>
+              <div v-if="m.role === 'assistant' && parseCitations(m).length" class="cites">
+                <div class="cites-title">引用来源</div>
+                <div v-for="(c, i) in parseCitations(m)" :key="i" class="cite">
+                  <div class="cite-head">
+                    <span class="cite-no">[{{ i + 1 }}]</span>
+                    <b>{{ c.title || '知识片段' }}</b>
+                    <span class="muted">· {{ c.sourceType || '知识库' }} · 切片 #{{ (c.chunkIndex ?? 0) + 1 }}<template v-if="c.hybridScore != null"> · 混合得分 {{ c.hybridScore }}</template><template v-if="c.graphBoost"> · 图谱加权 +{{ c.graphBoost }}</template></span>
+                  </div>
+                  <div class="cite-body">{{ (c.content || '').slice(0, 140) }}…</div>
+                </div>
+              </div>
+            </div>
+            <div v-if="m.role === 'assistant' && m.meta?.metrics && m.meta.metrics.length" class="metrics-line">
+              <span class="muted">关联参数：</span>
+              <el-tag v-for="mt in m.meta.metrics" :key="mt.metric_key || mt.metricKey" size="small" effect="plain" style="margin-right: 6px">
+                {{ mt.metric_name || mt.metricName }} {{ mt.metric_value ?? mt.metricValue }}{{ mt.unit }}
+              </el-tag>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="asking" class="msg assistant">
+          <div class="msg-avatar">AI</div>
+          <div class="msg-bubble thinking">正在检索知识库并生成诊断建议<span class="dots">…</span></div>
+        </div>
+      </div>
+
+      <div class="chat-input">
+        <div class="input-top">
+          <el-select v-model="deviceId" placeholder="关联设备（可选，可读取实时运行参数）" filterable clearable style="width: 320px" size="default">
+            <el-option v-for="d in devices" :key="d.id" :label="`${d.name}（${d.deviceNo}）`" :value="d.id" />
+          </el-select>
+          <span class="muted">不选设备则仅基于知识库回答</span>
+        </div>
+        <div class="input-row">
+          <el-input
+            v-model="question"
+            type="textarea"
+            :rows="2"
+            resize="none"
+            placeholder="描述故障现象或提问，例如：1号空压机排气温度超过 100℃ 是什么原因？"
+            @keydown.enter.exact.prevent="ask()"
+          />
+          <el-button type="primary" size="large" :loading="asking" :disabled="!question.trim()" @click="ask()">发送</el-button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, nextTick, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { askAi, getAiConversations, getAiMessages, deleteAiConversation, getAiStatus, getAllDevices } from '../api'
+
+const route = useRoute()
+const SUGGESTIONS = [
+  '1号空压机排气温度高是什么原因？',
+  '空压机异响并伴随漏油应该怎么排查？',
+  '数控车床主轴异常振动的处理步骤',
+  '离心泵振动超标、轴承温度高如何检修？',
+  '皮带输送机跑偏和打滑的原因及调整方法'
+]
+
+const conversations = ref([])
+const currentConvId = ref(null)
+const messages = ref([])
+const question = ref('')
+const deviceId = ref(null)
+const devices = ref([])
+const asking = ref(false)
+const chatBody = ref()
+const status = ref(null)
+
+const shortEmbedder = computed(() => {
+  const e = status.value?.embedder || ''
+  return e.includes('m3e') ? 'm3e-base(768d)' : e || '-'
+})
+
+function parseCitations(m) {
+  const raw = m.citations
+  if (!raw) return []
+  if (Array.isArray(raw)) return raw
+  try {
+    const arr = JSON.parse(raw)
+    return Array.isArray(arr) ? arr : []
+  } catch (e) {
+    return []
+  }
+}
+
+function scrollBottom() {
+  nextTick(() => {
+    if (chatBody.value) chatBody.value.scrollTop = chatBody.value.scrollHeight
+  })
+}
+
+async function loadConversations() {
+  try {
+    conversations.value = await getAiConversations()
+  } catch (e) { /* ignore */ }
+}
+
+async function openConv(id) {
+  currentConvId.value = id
+  messages.value = []
+  try {
+    const list = await getAiMessages(id)
+    messages.value = list.map((m) => ({
+      role: m.role,
+      content: m.content,
+      citations: m.citations,
+      meta: m.role === 'assistant' ? { rewritten: m.rewrittenQuery, route: m.route, durationMs: m.durationMs } : null
+    }))
+    scrollBottom()
+  } catch (e) { /* ignore */ }
+}
+
+function newChat() {
+  currentConvId.value = null
+  messages.value = []
+  question.value = ''
+}
+
+async function removeConv(id) {
+  await ElMessageBox.confirm('确认删除该会话及全部消息？', '删除会话', { type: 'warning' })
+  await deleteAiConversation(id)
+  if (currentConvId.value === id) newChat()
+  loadConversations()
+}
+
+async function ask(preset) {
+  const text = (preset || question.value || '').trim()
+  if (!text || asking.value) return
+  if (preset) question.value = preset
+  const q = question.value.trim()
+  messages.value.push({ role: 'user', content: q, citations: [] })
+  question.value = ''
+  asking.value = true
+  scrollBottom()
+  try {
+    const res = await askAi({ question: q, deviceId: deviceId.value || null, conversationId: currentConvId.value })
+    messages.value.push({
+      role: 'assistant',
+      content: res.answer || '（无回答）',
+      citations: res.citations || [],
+      meta: {
+        rewritten: res.rewritten_query,
+        route: Array.isArray(res.route) ? res.route.join(' → ') : res.route,
+        durationMs: res.duration_ms,
+        cached: res.cached,
+        metrics: res.metrics || [],
+        graphFacts: res.graph_facts || [],
+        graphDocs: res.graph_docs || []
+      }
+    })
+    currentConvId.value = res.conversationId
+    loadConversations()
+  } catch (e) {
+    ElMessage.error('AI 诊断失败，请确认 Python AI 服务已启动')
+    messages.value.pop()
+  } finally {
+    asking.value = false
+    scrollBottom()
+  }
+}
+
+onMounted(async () => {
+  try {
+    status.value = await getAiStatus()
+  } catch (e) { /* ignore */ }
+  try {
+    devices.value = await getAllDevices()
+  } catch (e) { /* ignore */ }
+  await loadConversations()
+  if (route.query.deviceId) deviceId.value = Number(route.query.deviceId)
+  if (route.query.q) question.value = String(route.query.q)
+})
+</script>
+
+<style scoped>
+.ai-page { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 14px; height: calc(100vh - 100px); }
+.conv-panel { display: flex; flex-direction: column; padding: 16px 14px; overflow: hidden; }
+.conv-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.conv-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.conv-item { padding: 10px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; background: #faf7f2; }
+.conv-item:hover { border-color: #e3c99c; }
+.conv-item.active { background: #f6e9d6; border-color: #c99a4b; }
+.conv-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-meta { display: flex; justify-content: space-between; margin-top: 5px; font-size: 11px; color: #94887c; }
+.conv-del { color: #c0392b; }
+.chat-panel { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.chat-status { display: flex; justify-content: space-between; align-items: center; padding: 12px 18px; border-bottom: 1px solid #eadfd0; background: #fcfaf6; }
+.chat-body { flex: 1; overflow-y: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 16px; }
+.empty-chat { margin: auto; text-align: center; max-width: 620px; }
+.empty-logo { width: 54px; height: 54px; border-radius: 14px; margin: 0 auto 12px; background: linear-gradient(135deg, #8c1d25, #c99a4b); color: #fff; font-weight: 800; font-size: 22px; display: flex; align-items: center; justify-content: center; }
+.empty-chat h3 { margin: 0 0 8px; }
+.suggest { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 16px; }
+.suggest-chip { font-size: 12.5px; padding: 6px 12px; border-radius: 999px; background: #faf3e8; border: 1px solid #e3c99c; color: #7a5420; cursor: pointer; }
+.suggest-chip:hover { background: #f3e2c6; }
+.msg { display: flex; gap: 10px; align-items: flex-start; }
+.msg.user { flex-direction: row-reverse; }
+.msg-avatar { width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; color: #fff; background: #8c1d25; }
+.msg.assistant .msg-avatar { background: linear-gradient(135deg, #3a5a8c, #5a7fb5); }
+.msg-content { max-width: 82%; display: flex; flex-direction: column; gap: 6px; }
+.msg.user .msg-content { align-items: flex-end; }
+.msg-bubble { padding: 12px 15px; border-radius: 12px; background: #fff; border: 1px solid #eadfd0; box-shadow: 0 2px 8px rgba(60, 40, 20, 0.04); }
+.msg.user .msg-bubble { background: #8c1d25; color: #fff; border-color: #8c1d25; border-top-right-radius: 2px; }
+.msg.assistant .msg-bubble { border-top-left-radius: 2px; }
+.msg-text { white-space: pre-wrap; line-height: 1.8; font-size: 13.5px; word-break: break-word; }
+.msg-meta { font-size: 11px; color: #94887c; margin-bottom: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
+.rewritten { font-size: 11.5px; color: #3a5a8c; background: #eef3fa; border-radius: 6px; padding: 4px 8px; margin-bottom: 8px; }
+.cites { margin-top: 10px; border-top: 1px dashed #e2d6c5; padding-top: 10px; }
+.cites-title { font-size: 12px; font-weight: 700; color: #5b141b; margin-bottom: 6px; }
+.cite { background: #faf7f2; border-radius: 8px; padding: 7px 10px; margin-bottom: 6px; }
+.cite-head { font-size: 12.5px; display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+.cite-no { color: #a9792f; font-weight: 700; }
+.cite-body { font-size: 12px; color: #6b5f54; margin-top: 3px; line-height: 1.6; }
+.metrics-line { font-size: 12px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.graph-facts { margin-top: 10px; border-top: 1px dashed #e2d6c5; padding-top: 10px; }
+.graph-title { font-size: 12px; font-weight: 700; color: #3a5a8c; margin-bottom: 6px; }
+.graph-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.graph-chip { font-size: 11.5px; background: #eef3fa; border: 1px solid #c9d7ea; color: #2c466e; border-radius: 6px; padding: 3px 8px; }
+.graph-chip i { font-style: normal; color: #8a9bb5; }
+.thinking { color: #6b5f54; font-size: 13px; }
+.chat-input { border-top: 1px solid #eadfd0; padding: 12px 16px 14px; background: #fcfaf6; }
+.input-top { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.input-row { display: flex; gap: 10px; align-items: stretch; }
+.input-row :deep(.el-textarea__inner) { border-radius: 10px; font-size: 14px; }
+.input-row .el-button { height: auto; min-width: 92px; }
+@media (max-width: 1100px) { .ai-page { grid-template-columns: 1fr; height: auto; } .conv-panel { max-height: 220px; } .chat-panel { height: 72vh; } }
+</style>

@@ -1,0 +1,10 @@
+.mine-page { min-height: 100vh; }
+.mine-head { background: linear-gradient(135deg, #5b141b 0%, #8c1d25 70%, #a9792f 140%); padding: 60rpx 36rpx 90rpx; display: flex; align-items: center; gap: 26rpx; color: #fff; border-bottom-left-radius: 36rpx; border-bottom-right-radius: 36rpx; }
+.mine-avatar { width: 110rpx; height: 110rpx; border-radius: 50%; background: rgba(255, 255, 255, 0.2); border: 4rpx solid rgba(255, 255, 255, 0.5); text-align: center; line-height: 110rpx; font-size: 46rpx; font-weight: 700; }
+.mine-name { font-size: 38rpx; font-weight: 700; }
+.mine-role { margin-top: 8rpx; font-size: 24rpx; color: #f1dcc8; }
+.info-row { display: flex; padding: 12rpx 0; font-size: 27rpx; border-bottom: 2rpx solid #f6efe5; }
+.info-row:last-child { border-bottom: none; }
+.info-label { width: 160rpx; color: #8a7c6e; flex-shrink: 0; }
+.info-value { flex: 1; word-break: break-all; }
+.about-text { font-size: 26rpx; line-height: 1.8; margin-top: 6rpx; }

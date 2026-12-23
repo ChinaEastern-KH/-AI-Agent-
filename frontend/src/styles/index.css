@@ -1,0 +1,120 @@
+:root {
+  --cup-red: #8c1d25;
+  --cup-red-dark: #5b141b;
+  --cup-gold: #a9792f;
+  --cup-bg: #f6f1e8;
+  --cup-text: #26221e;
+  --cup-muted: #70655b;
+  --cup-border: #dad0c3;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body, #app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: "Microsoft YaHei", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+  color: var(--cup-text);
+  background: var(--cup-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.page-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--cup-text);
+}
+
+.page-sub {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--cup-muted);
+}
+
+.panel {
+  background: #fff;
+  border-radius: 12px;
+  padding: 18px 20px;
+  box-shadow: 0 2px 10px rgba(60, 40, 20, 0.05);
+  border: 1px solid rgba(218, 207, 195, 0.6);
+}
+
+.panel-title {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 0 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.panel-title::before {
+  content: "";
+  width: 4px;
+  height: 15px;
+  border-radius: 2px;
+  background: var(--cup-red);
+}
+
+.toolbar {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.toolbar .spacer {
+  flex: 1;
+}
+
+.el-button--primary {
+  --el-button-bg-color: var(--cup-red);
+  --el-button-border-color: var(--cup-red);
+  --el-button-hover-bg-color: #a52a33;
+  --el-button-hover-border-color: #a52a33;
+  --el-button-active-bg-color: var(--cup-red-dark);
+  --el-button-active-border-color: var(--cup-red-dark);
+}
+
+.el-table th.el-table__cell {
+  background: #faf7f2 !important;
+  color: #5b4d41;
+  font-weight: 600;
+}
+
+.pagination-wrap {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+.muted {
+  color: var(--cup-muted);
+  font-size: 12px;
+}
+
+.mono {
+  font-family: Consolas, "Courier New", monospace;
+}

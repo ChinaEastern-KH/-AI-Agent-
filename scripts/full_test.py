@@ -1,0 +1,728 @@
+# -*- coding: utf-8 -*-
+"""
+全量功能 / 逻辑 / 权限自动化测试（针对运行中的后端 :8080 与 AI 服务 :8000）
+用法：python scripts/full_test.py
+说明：会创建并清理测试数据；测试完成后把工单表恢复到测试前状态（按起始最大 ID 截断）。
+"""
+import io
+import json
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+import pymysql
+
+BASE = "http://127.0.0.1:8080"
+API = BASE + "/api"
+PWD = "123456"
+
+RESULTS = []
+
+
+def check(name, cond, detail=""):
+    RESULTS.append((bool(cond), name, detail))
+    mark = "PASS" if cond else "FAIL"
+    print(f"[{mark}] {name}" + (f"  -- {detail}" if (detail and not cond) else ""))
+
+
+def call(method, path, token=None, body=None, timeout=120, accept="application/json"):
+    url = API + urllib.parse.quote(path, safe="/?=&,")
+    data = None
+    headers = {"Accept": accept}
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            ctype = resp.headers.get("Content-Type", "")
+            if "json" in ctype:
+                j = json.loads(raw.decode("utf-8"))
+                return j.get("code"), j.get("message"), j.get("data")
+            return resp.status, ctype, raw
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            j = json.loads(raw.decode("utf-8"))
+            return j.get("code"), j.get("message"), j.get("data")
+        except Exception:
+            return e.code, raw.decode("utf-8", "ignore")[:200], None
+
+
+def ok(name, r, cond=None):
+    code, msg, data = r
+    passed = code == 200 and (cond is None or cond(data))
+    check(name, passed, f"code={code} msg={msg}")
+    return data
+
+
+def err(name, r, expect=None):
+    code, msg, data = r
+    passed = code != 200 and code != 0 and (expect is None or code == expect)
+    check(name, passed, f"期望失败(码{expect or '非200'}) 实际 code={code} msg={msg}")
+    return code, msg
+
+
+def login(u, p=PWD):
+    return call("POST", "/auth/login", None, {"username": u, "password": p})
+
+
+def db():
+    return pymysql.connect(host="127.0.0.1", port=3307, user="root", password="", database="ai_ops",
+                           charset="utf8mb4", autocommit=True)
+
+
+# =====================================================================
+print("\n========== A. 认证 ==========")
+T = {}
+for u in ["admin", "dispatcher", "engineer", "engineer2", "operator", "operator2"]:
+    code, msg, data = login(u)
+    check(f"A1 登录 {u}", code == 200 and data and data.get("token") and data["user"].get("roles"), f"code={code} msg={msg}")
+    if data:
+        T[u] = data["token"]
+        check(f"A1 {u} 返回体不含密码哈希", "password" not in data["user"], str(data["user"].keys()))
+ADM, DIS, ENG, ENG2, OPR, OPR2 = (T[u] for u in ["admin", "dispatcher", "engineer", "engineer2", "operator", "operator2"])
+UID = {"admin": 1, "dispatcher": 2, "engineer": 3, "engineer2": 4, "operator": 5, "operator2": 6}
+err("A2 错误密码被拒绝", login("admin", "wrong"), 401)
+err("A3 不存在的用户被拒绝", login("nobody_x"), 401)
+err("A4 无 Token 访问受保护接口", call("GET", "/devices"), 401)
+err("A5 伪造 Token 被拒绝", call("GET", "/devices", "abc.def.ghi"), 401)
+me = ok("A6 /auth/me 返回当前用户与角色", call("GET", "/auth/me", ENG), lambda d: d["username"] == "engineer" and "ENGINEER" in d["roles"])
+ok("A7 健康检查公开可访问", call("GET", "/system/health"), lambda d: d["mysql"] is True and d["redis"] is True)
+err("A8 登录缺少字段", call("POST", "/auth/login", None, {"username": "admin"}), 400)
+
+# =====================================================================
+print("\n========== B. 角色权限（RBAC） ==========")
+err("B1 操作工新增设备被拒", call("POST", "/devices", OPR, {"deviceNo": "X", "name": "x", "categoryId": 1}), 403)
+err("B2 调度员新增设备被拒", call("POST", "/devices", DIS, {"deviceNo": "X", "name": "x", "categoryId": 1}), 403)
+err("B3 操作工派单被拒", call("POST", "/work-orders/1/assign", OPR, {"assigneeId": 3}), 403)
+err("B4 操作工归档被拒", call("POST", "/work-orders/1/archive", OPR), 403)
+err("B5 操作工查看用户列表被拒", call("GET", "/users", OPR), 403)
+err("B6 工程师查看工程师下拉被拒", call("GET", "/users/engineers", ENG), 403)
+err("B7 操作工新增知识文档被拒", call("POST", "/knowledge/docs", OPR, {"title": "t", "content": "c" * 30}), 403)
+err("B8 操作工重建索引被拒", call("POST", "/knowledge/reindex", OPR), 403)
+err("B9 操作工新增备件被拒", call("POST", "/spare-parts", OPR, {"partNo": "X", "name": "x"}), 403)
+err("B10 操作工新增用户被拒", call("POST", "/users", OPR, {"username": "x", "realName": "x", "roles": ["OPERATOR"]}), 403)
+ok("B11 操作工可读设备/工单/备件/知识库/看板", call("GET", "/dashboard/summary", OPR))
+for p in ["/devices?page=1&size=5", "/work-orders?page=1&size=5", "/spare-parts", "/knowledge/docs", "/ai/status"]:
+    ok(f"B11 操作工可读 {p.split('?')[0]}", call("GET", p, OPR))
+ok("B12 调度员可获取工程师下拉", call("GET", "/users/engineers", DIS), lambda d: len(d) >= 2)
+err("B13 调度员不能新增用户", call("POST", "/users", DIS, {"username": "x", "realName": "x", "roles": ["OPERATOR"]}), 403)
+err("B14 工程师不能派单", call("POST", "/work-orders/1/assign", ENG, {"assigneeId": 3}), 403)
+
+# =====================================================================
+print("\n========== C. 设备台账 ==========")
+dev_page = ok("C1 设备分页 total=20", call("GET", "/devices?page=1&size=10", ADM), lambda d: d["total"] == 20 and len(d["records"]) == 10)
+ok("C2 关键字「空压机」命中 3 台", call("GET", "/devices?keyword=空压机", ADM), lambda d: d["total"] == 3)
+ok("C3 按状态筛选", call("GET", "/devices?status=维修中", ADM), lambda d: d["total"] == 2 and all(r["status"] == "维修中" for r in d["records"]))
+cats = ok("C4 类别列表 9 个", call("GET", "/device-categories", ADM), lambda d: len(d) == 9)
+ok("C5 按类别筛选", call("GET", f"/devices?categoryId={cats[0]['id']}", ADM), lambda d: d["total"] > 0 and all(r["categoryId"] == cats[0]["id"] for r in d["records"]))
+ok("C6 全部设备列表 20", call("GET", "/devices/all", ADM), lambda d: len(d) == 20)
+d1 = ok("C7 设备详情含运行参数", call("GET", "/devices/1", ADM), lambda d: d["device"]["name"] == "1号空压机" and len(d["metrics"]) > 0)
+code, ctype, raw = call("GET", "/devices/1/qrcode", ADM, accept="image/png")
+check("C8 二维码返回 PNG", code == 200 and isinstance(raw, (bytes, bytearray)) and raw[:8] == b"\x89PNG\r\n\x1a\n", f"code={code} type={ctype}")
+err("C9 不存在的设备", call("GET", "/devices/99999", ADM), 400)
+err("C10 新增设备编号重复", call("POST", "/devices", ADM, {"deviceNo": "DEV-KY-001", "name": "重复", "categoryId": 1}), 400)
+err("C11 新增设备类别无效", call("POST", "/devices", ADM, {"deviceNo": "T-DEV-1", "name": "测试", "categoryId": 999}), 400)
+err("C12 新增设备状态非法", call("POST", "/devices", ADM, {"deviceNo": "T-DEV-1", "name": "测试", "categoryId": 1, "status": "随便写"}), 400)
+tdev = ok("C13 管理员新增设备", call("POST", "/devices", ADM, {"deviceNo": "T-DEV-1", "name": "测试设备", "categoryId": 1, "status": "正常", "model": "T1"}),
+          lambda d: d["id"] and d["qrCode"] == "T-DEV-1")
+ok("C14 修改设备", call("PUT", f"/devices/{tdev['id']}", ADM, {"deviceNo": "T-DEV-1", "name": "测试设备-改", "categoryId": 1, "status": "正常"}), lambda d: d["name"] == "测试设备-改")
+err("C15 删除有关联工单的设备被拒", call("DELETE", "/devices/1", ADM), 400)
+ok("C16 删除无关联工单的测试设备", call("DELETE", f"/devices/{tdev['id']}", ADM))
+err("C17 删除不存在设备", call("DELETE", "/devices/99999", ADM), 400)
+
+# =====================================================================
+print("\n========== D. 工单状态机 ==========")
+conn = db()
+cur = conn.cursor()
+cur.execute("SELECT MAX(id) FROM work_order")
+START_MAX_ID = cur.fetchone()[0] or 0
+cur.execute("SELECT stock FROM spare_part WHERE id=1")
+STOCK0 = cur.fetchone()[0]
+conn.close()
+
+
+def new_order(token=OPR, dev=5, **kw):
+    # 故障类型使用种子中已有的类型（异响漏油），避免测试归档工单污染知识图谱的 Fault 节点集合
+    body = {"deviceId": dev, "title": kw.get("title", "自动化测试工单"), "description": "自动化测试用故障描述", "faultType": "异响漏油", "urgency": "中"}
+    body.update({k: v for k, v in kw.items() if k != "title"})
+    return call("POST", "/work-orders", token, body)
+
+
+o = ok("D1 操作工上报故障 -> 待派单", new_order(), lambda d: d["status"] == "待派单" and d["orderNo"].startswith("WO") and d["reporterName"] == "张伟" and len(d["orderNo"]) == 13)
+OID = o["id"]
+err("D2 上报缺少设备", call("POST", "/work-orders", OPR, {"title": "x", "description": "y"}), 400)
+err("D3 上报缺少标题", call("POST", "/work-orders", OPR, {"deviceId": 5, "description": "y"}), 400)
+err("D4 停用设备(7)不可报修", new_order(dev=7), 400)
+o_u = ok("D5 非法紧急度被归一为「中」", new_order(dev=6, urgency="紧急!!!"), lambda d: d["urgency"] == "中")
+OID_U = o_u["id"]
+err("D6 待派单状态不可接单", call("POST", f"/work-orders/{OID}/accept", ENG2), 400)
+err("D7 待派单状态不可完成维修", call("POST", f"/work-orders/{OID}/complete", ENG2, {"repairResult": "x"}), 400)
+err("D8 待派单状态不可归档", call("POST", f"/work-orders/{OID}/archive", DIS), 400)
+err("D9 派单给非工程师角色被拒", call("POST", f"/work-orders/{OID}/assign", DIS, {"assigneeId": 5}), 400)
+err("D10 派单给不存在的用户被拒", call("POST", f"/work-orders/{OID}/assign", DIS, {"assigneeId": 9999}), 400)
+ok("D11 调度员派单给赵敏 -> 待接单", call("POST", f"/work-orders/{OID}/assign", DIS, {"assigneeId": 4}), lambda d: d["status"] == "待接单" and d["assigneeName"] == "赵敏" and d["assignedAt"])
+err("D12 重复派单被拒", call("POST", f"/work-orders/{OID}/assign", DIS, {"assigneeId": 4}), 400)
+err("D13 非被指派工程师(王强)接单被拒 403", call("POST", f"/work-orders/{OID}/accept", ENG), 403)
+ok("D14 被指派工程师接单 -> 维修中，设备置维修中", call("POST", f"/work-orders/{OID}/accept", ENG2), lambda d: d["status"] == "维修中" and d["device"]["status"] == "维修中")
+err("D15 重复接单被拒", call("POST", f"/work-orders/{OID}/accept", ENG2), 400)
+err("D16 维修工时为负数被拒", call("POST", f"/work-orders/{OID}/complete", ENG2, {"repairResult": "x", "repairHours": -1}), 400)
+err("D17 维修结果为空被拒", call("POST", f"/work-orders/{OID}/complete", ENG2, {"repairResult": "", "repairHours": 1}), 400)
+err("D18 备件用量超过库存被拒且事务回滚", call("POST", f"/work-orders/{OID}/complete", ENG2,
+                                               {"repairResult": "x", "repairHours": 1, "parts": [{"partId": 1, "quantity": STOCK0 + 100}]}), 400)
+conn = db(); cur = conn.cursor()
+cur.execute("SELECT stock FROM spare_part WHERE id=1"); s = cur.fetchone()[0]
+cur.execute("SELECT status FROM work_order WHERE id=%s", (OID,)); st = cur.fetchone()[0]
+cur.execute("SELECT COUNT(*) FROM work_order_part WHERE order_id=%s", (OID,)); pc = cur.fetchone()[0]
+conn.close()
+check("D18 库存未扣减、工单仍为维修中、无备件记录", s == STOCK0 and st == "维修中" and pc == 0, f"stock={s} status={st} parts={pc}")
+err("D19 备件不存在被拒", call("POST", f"/work-orders/{OID}/complete", ENG2, {"repairResult": "x", "parts": [{"partId": 9999, "quantity": 1}]}), 400)
+ok("D20 完成维修(含备件) -> 待验收", call("POST", f"/work-orders/{OID}/complete", ENG2,
+                                        {"repairResult": "更换轴承，复测正常", "repairHours": 1.5, "parts": [{"partId": 1, "quantity": 2}]}),
+   lambda d: d["status"] == "待验收" and float(d["repairHours"]) == 1.5 and len(d["parts"]) == 1)
+conn = db(); cur = conn.cursor(); cur.execute("SELECT stock FROM spare_part WHERE id=1"); s2 = cur.fetchone()[0]; conn.close()
+check("D21 备件库存精确扣减 2", s2 == STOCK0 - 2, f"before={STOCK0} after={s2}")
+err("D22 重复提交维修结果被拒", call("POST", f"/work-orders/{OID}/complete", ENG2, {"repairResult": "x"}), 400)
+err("D23 待验收状态不可取消", call("POST", f"/work-orders/{OID}/cancel", DIS, {"reason": "x"}), 400)
+ok("D24 验收归档 -> 已归档，设备恢复正常", call("POST", f"/work-orders/{OID}/archive", DIS), lambda d: d["status"] == "已归档" and d["device"]["status"] == "正常" and d["archivedAt"])
+err("D25 重复归档被拒", call("POST", f"/work-orders/{OID}/archive", DIS), 400)
+det = ok("D26 详情日志链完整", call("GET", f"/work-orders/{OID}", ADM),
+         lambda d: [l["action"] for l in d["logs"]] == ["CREATE", "ASSIGN", "ACCEPT", "COMPLETE", "ARCHIVE"] and len(d["parts"]) == 1)
+ok("D27 列表 scope=assigned 只返回本人负责的工单", call("GET", "/work-orders?scope=assigned&status=已归档", ENG2), lambda d: OID in [r["id"] for r in d["records"]] and all(r["assigneeId"] == 4 for r in d["records"]))
+ok("D28 列表 scope=reported 只返回本人上报的工单", call("GET", "/work-orders?scope=reported&page=1&size=50", OPR),
+   lambda d: len(d["records"]) > 0 and all(r["reporterId"] == 5 for r in d["records"]) and OID in [r["id"] for r in d["records"]])
+ok("D29 关键字搜索命中新建工单", call("GET", "/work-orders?keyword=自动化测试工单", ADM), lambda d: d["total"] >= 1)
+ok("D30 状态多值筛选", call("GET", "/work-orders?status=待派单,待接单&page=1&size=50", ADM), lambda d: all(r["status"] in ("待派单", "待接单") for r in d["records"]) and len(d["records"]) > 0)
+
+# 取消流程
+oc = ok("D31 新建工单用于取消", new_order(title="取消测试", dev=6), lambda d: d["status"] == "待派单")
+ok("D32 调度员取消工单 -> 已取消并记录原因", call("POST", f"/work-orders/{oc['id']}/cancel", DIS, {"reason": "重复报修"}), lambda d: d["status"] == "已取消" and d["cancelReason"] == "重复报修")
+err("D33 已取消工单不可再操作", call("POST", f"/work-orders/{oc['id']}/assign", DIS, {"assigneeId": 4}), 400)
+
+# 同设备多工单：归档一张不应把设备恢复为正常
+conn = db(); cur = conn.cursor(); cur.execute("SELECT status FROM device WHERE id=6"); dev6_before = cur.fetchone()[0]; conn.close()
+oa = ok("D34 同设备工单 A 上报", new_order(title="多单A", dev=6), lambda d: d["status"] == "待派单")
+ob = ok("D34 同设备工单 B 上报", new_order(title="多单B", dev=6), lambda d: d["status"] == "待派单")
+for x in (oa, ob):
+    ok(f"D35 工单{x['id']}派单", call("POST", f"/work-orders/{x['id']}/assign", DIS, {"assigneeId": 4}), lambda d: d["status"] == "待接单")
+    ok(f"D35 工单{x['id']}接单", call("POST", f"/work-orders/{x['id']}/accept", ENG2), lambda d: d["status"] == "维修中")
+ok("D36 工单A完成维修", call("POST", f"/work-orders/{oa['id']}/complete", ENG2, {"repairResult": "A完成", "repairHours": 1}), lambda d: d["status"] == "待验收")
+ra = call("POST", f"/work-orders/{oa['id']}/archive", DIS)
+check("D37 工单B仍维修中时归档A，设备应保持「维修中」", ra[0] == 200 and ra[2]["device"]["status"] == "维修中", f"status={ra[2]['device']['status'] if ra[2] else ra[1]}")
+ok("D38 工单B完成维修", call("POST", f"/work-orders/{ob['id']}/complete", ENG2, {"repairResult": "B完成", "repairHours": 1}), lambda d: d["status"] == "待验收")
+rb = call("POST", f"/work-orders/{ob['id']}/archive", DIS)
+check("D39 最后一张归档后设备恢复「正常」", rb[0] == 200 and rb[2]["device"]["status"] == dev6_before == "正常", f"status={rb[2]['device']['status'] if rb[2] else rb[1]} before={dev6_before}")
+err("D40 不存在的工单", call("GET", "/work-orders/999999", ADM), 400)
+
+# =====================================================================
+print("\n========== E. 备件 ==========")
+parts = ok("E1 备件列表 12 条", call("GET", "/spare-parts", ADM), lambda d: len(d) == 12)
+low = ok("E2 低库存筛选", call("GET", "/spare-parts?lowStock=true", ADM),
+         lambda d: len(d) >= 1 and all(p["stock"] <= p["safetyStock"] for p in d) and len(d) == len([p for p in parts if p["stock"] <= p["safetyStock"]]))
+ok("E3 关键字搜索", call("GET", "/spare-parts?keyword=SP-002", ADM), lambda d: len(d) == 1 and d[0]["partNo"] == "SP-002")
+tp = ok("E4 新增备件", call("POST", "/spare-parts", ADM, {"partNo": "T-SP-1", "name": "测试备件", "stock": 3, "safetyStock": 2, "unit": "件", "location": "Z-00"}), lambda d: d["id"])
+err("E5 备件编码重复", call("POST", "/spare-parts", ADM, {"partNo": "T-SP-1", "name": "重复"}), 400)
+err("E6 负数库存被拒", call("POST", "/spare-parts", ADM, {"partNo": "T-SP-2", "name": "负库存", "stock": -1}), 400)
+ok("E7 修改备件库存", call("PUT", f"/spare-parts/{tp['id']}", ADM, {"partNo": "T-SP-1", "name": "测试备件", "stock": 1, "safetyStock": 2, "unit": "件"}), lambda d: d["stock"] == 1)
+ok("E8 新库存触发低库存筛选命中", call("GET", "/spare-parts?lowStock=true&keyword=T-SP-1", ADM), lambda d: len(d) == 1)
+ok("E9 删除测试备件", call("DELETE", f"/spare-parts/{tp['id']}", ADM))
+err("E10 删除不存在备件", call("DELETE", "/spare-parts/99999", ADM), 400)
+
+# =====================================================================
+print("\n========== F. 知识库 ==========")
+docs = ok("F1 文档列表 8 篇且全部已索引", call("GET", "/knowledge/docs", ADM), lambda d: len(d) == 8 and all(x["indexed"] == 1 and x["chunkCount"] > 0 for x in d) and all(x["content"] is None for x in d))
+dd = ok("F2 文档详情含原文与切片", call("GET", "/knowledge/docs/1", ADM), lambda d: len(d["doc"]["content"]) > 100 and len(d["chunks"]) == d["doc"]["chunkCount"] > 0)
+err("F3 正文过短被拒", call("POST", "/knowledge/docs", ADM, {"title": "短", "content": "太短"}), 400)
+err("F4 缺少标题被拒", call("POST", "/knowledge/docs", ADM, {"title": "", "content": "x" * 50}), 400)
+tdoc = ok("F5 新增文档并自动向量化", call("POST", "/knowledge/docs", ADM, {"title": "测试-自动化工装夹具维护手册", "sourceType": "专家经验", "fileName": "test.md",
+                                                                      "content": "自动化测试用夹具维护手册。" * 40}),
+          lambda d: d["indexed"] == 1 and d["chunkCount"] >= 1)
+ok("F6 新增后切片已回写数据库", call("GET", f"/knowledge/docs/{tdoc['id']}", ADM), lambda d: len(d["chunks"]) == tdoc["chunkCount"])
+ok("F7 修改文档并重新向量化", call("PUT", f"/knowledge/docs/{tdoc['id']}", ADM, {"title": "测试-自动化工装夹具维护手册(修订)", "sourceType": "专家经验",
+                                                                            "content": "修订后的夹具维护手册内容。" * 30}), lambda d: d["indexed"] == 1)
+sr = ok("F8 混合检索返回结果与三项目标分", call("POST", "/knowledge/search", OPR, {"query": "空压机排气温度高 冷却器积灰", "topK": 5}),
+        lambda d: len(d["results"]) == 5 and all("hybridScore" in r and "score" in r and "keywordOverlap" in r for r in d["results"]))
+check("F8 检索结果按混合分降序", [r["hybridScore"] for r in sr["results"]] == sorted([r["hybridScore"] for r in sr["results"]], reverse=True))
+err("F9 检索词为空", call("POST", "/knowledge/search", OPR, {"query": " "}), 400)
+ok("F10 删除测试文档", call("DELETE", f"/knowledge/docs/{tdoc['id']}", ADM))
+err("F11 已删除文档不可读", call("GET", f"/knowledge/docs/{tdoc['id']}", ADM), 400)
+ri = ok("F12 全量重建索引恢复 8 篇", call("POST", "/knowledge/reindex", ADM, timeout=180), lambda d: d["docs"] == 8 and d["success"] == 8 and d["failed"] == 0 and d["chunks"] == 37)
+conn = db(); cur = conn.cursor(); cur.execute("SELECT COUNT(*) FROM knowledge_chunk WHERE doc_id=%s", (tdoc["id"],)); left = cur.fetchone()[0]; conn.close()
+check("F13 删除文档后数据库切片同步清除", left == 0, f"left={left}")
+
+# =====================================================================
+print("\n========== G. AI 智能诊断 ==========")
+st = ok("G1 AI 状态在线", call("GET", "/ai/status", OPR), lambda d: d["healthy"] is True and d["chunks"] == 37 and d["docs"] == 8)
+q = "1号空压机排气温度高是什么原因？" + uuid.uuid4().hex[:6]
+a1 = ok("G2 带设备提问返回回答/引用/参数", call("POST", "/ai/ask", OPR, {"question": q, "deviceId": 1}, timeout=180),
+        lambda d: len(d["answer"]) > 50 and len(d["citations"]) >= 1 and d["device"]["name"] == "1号空压机" and len(d["metrics"]) > 0 and d["conversationId"])
+check("G2 回答含引用标记与设备参数", "[1]" in a1["answer"] and "排气温度" in a1["answer"], a1["answer"][:120])
+check("G2 首次未命中缓存", a1.get("cached") is False, str(a1.get("cached")))
+a2 = ok("G3 相同问题再次提问命中缓存", call("POST", "/ai/ask", OPR, {"question": q, "deviceId": 1}, timeout=60), lambda d: d.get("cached") is True)
+a3 = ok("G4 不关联设备提问", call("POST", "/ai/ask", OPR, {"question": "皮带输送机跑偏如何调整？" + uuid.uuid4().hex[:4]}, timeout=180),
+        lambda d: len(d["answer"]) > 30 and len(d["citations"]) >= 1)
+a4 = ok("G5 文本自动识别设备「2号离心泵」", call("POST", "/ai/ask", OPR, {"question": "2号离心泵振动超标、轴承温度高如何检修？" + uuid.uuid4().hex[:4]}, timeout=180),
+        lambda d: d.get("device") is not None and "离心泵" in d["device"]["name"])
+check("G5 识别到的设备为 2号离心泵", a4.get("device") is not None and "离心泵" in a4["device"]["name"], str(a4.get("device")))
+a5 = ok("G6 不存在的设备 ID 不致崩溃（按纯知识库回答）", call("POST", "/ai/ask", OPR, {"question": "注塑机锁模爬行原因？" + uuid.uuid4().hex[:4], "deviceId": 99999}, timeout=180),
+        lambda d: len(d["answer"]) > 30 and d.get("device") is None)
+check("G6 无效设备 ID 时 device 为空", a5.get("device") is None, str(a5.get("device")))
+err("G7 空问题被拒", call("POST", "/ai/ask", OPR, {"question": "   "}), 400)
+conv1 = a1["conversationId"]
+a6 = ok("G8 在同一会话内追问", call("POST", "/ai/ask", OPR, {"question": "那冷却器应该怎么清洗？" + uuid.uuid4().hex[:4], "deviceId": 1, "conversationId": conv1}, timeout=180),
+        lambda d: d["conversationId"] == conv1)
+err("G9 他人会话不可追加提问", call("POST", "/ai/ask", ENG, {"question": "继续问", "conversationId": conv1}), 403)
+err("G10 他人会话不可查看", call("GET", f"/ai/conversations/{conv1}/messages", ENG), 403)
+err("G11 他人会话不可删除", call("DELETE", f"/ai/conversations/{conv1}", ENG), 403)
+msgs = ok("G12 会话消息为 user/assistant 交替且引用可解析", call("GET", f"/ai/conversations/{conv1}/messages", OPR),
+          lambda d: len(msgs := d) == 4 and [m["role"] for m in msgs] == ["user", "assistant", "user", "assistant"] and isinstance(msgs[1]["citations"], list) and len(msgs[1]["citations"]) >= 1)
+convs = ok("G13 会话列表仅本人可见且含消息数", call("GET", "/ai/conversations", OPR), lambda d: conv1 in [c["id"] for c in d] and all(c["userId"] == 5 for c in d) and all(c["messageCount"] >= 2 for c in d))
+ok("G14 管理员可查看他人会话", call("GET", f"/ai/conversations/{conv1}/messages", ADM), lambda d: len(d) == 4)
+ok("G15 本人删除会话", call("DELETE", f"/ai/conversations/{conv1}", OPR))
+err("G16 删除后不可再读", call("GET", f"/ai/conversations/{conv1}/messages", OPR), 400)
+err("G17 不存在的会话", call("GET", "/ai/conversations/999999/messages", ADM), 400)
+
+# =====================================================================
+print("\n========== H. 看板一致性 ==========")
+conn = db(); cur = conn.cursor()
+cur.execute("SELECT status, COUNT(*) FROM work_order GROUP BY status"); db_status = dict(cur.fetchall())
+cur.execute("SELECT status, COUNT(*) FROM device GROUP BY status"); db_dev = dict(cur.fetchall())
+cur.execute("SELECT COUNT(*) FROM device"); db_devtotal = cur.fetchone()[0]
+cur.execute("SELECT fault_type, COUNT(*) FROM work_order WHERE status='已归档' GROUP BY fault_type ORDER BY COUNT(*) DESC"); db_fault = cur.fetchall()
+cur.execute("SELECT COUNT(*) FROM spare_part WHERE stock <= safety_stock"); db_low = cur.fetchone()[0]
+conn.close()
+dash = ok("H1 看板可读", call("GET", "/dashboard/summary", ADM), lambda d: True)
+check("H2 在办工单数与数据库一致", dash["orderActive"] == sum(db_status.get(s, 0) for s in ("待派单", "待接单", "维修中", "待验收")), f"api={dash['orderActive']} db={db_status}")
+check("H3 工单总数一致", dash["orderTotal"] == sum(db_status.values()), f"api={dash['orderTotal']} db={sum(db_status.values())}")
+check("H4 状态分布各值一致", {i["name"]: i["value"] for i in dash["statusDistribution"]} == {s: db_status.get(s, 0) for s in ("待派单", "待接单", "维修中", "待验收", "已归档", "已取消")})
+check("H5 设备统计一致", dash["deviceTotal"] == db_devtotal and dash["deviceNormal"] == db_dev.get("正常", 0) and dash["deviceRepairing"] == db_dev.get("维修中", 0) and dash["deviceStopped"] == db_dev.get("停用", 0),
+      f"api={dash['deviceTotal']},{dash['deviceNormal']},{dash['deviceRepairing']},{dash['deviceStopped']} db={db_dev}")
+names = [f["name"] for f in dash["faultDistribution"]]
+cat_names = {c["name"] for c in cats}
+check("H6 故障分布按「故障类型」统计且数量与库一致（不混入设备类别）",
+      len(names) == min(8, len(db_fault)) and all(f["value"] == dict(db_fault).get(f["name"], 0) for f in dash["faultDistribution"]) and not (set(names) & cat_names),
+      f"names={names} db={db_fault}")
+check("H7 低库存备件数一致且含库位", len(dash["lowStockParts"]) == db_low and all("location" in p for p in dash["lowStockParts"]))
+check("H8 完成率 = 已归档/(总数-已取消)", abs(dash["completionRate"] - round(dash["orderArchived"] * 100.0 / max(1, dash["orderTotal"] - dash["orderCancelled"]), 1)) < 0.11)
+check("H9 近 6 月趋势为 6 个月且月份连续", len(dash["trend"]) == 6 and dash["trend"][-1]["month"] == time.strftime("%Y-%m"))
+# 缓存一致性：新建工单后看板应立即变化
+oc2 = ok("H10 新建工单用于缓存一致性校验", new_order(title="缓存校验", dev=5), lambda d: d["status"] == "待派单")
+dash2 = call("GET", "/dashboard/summary", ADM)[2]
+check("H11 工单变更后看板立即刷新（缓存已失效）", dash2["orderTotal"] == dash["orderTotal"] + 1 and dash2["orderPending"] == dash["orderPending"] + 1, f"before={dash['orderTotal']} after={dash2['orderTotal']} pending {dash['orderPending']}->{dash2['orderPending']}")
+ok("H12 取消该工单", call("POST", f"/work-orders/{oc2['id']}/cancel", DIS, {"reason": "测试"}), lambda d: d["status"] == "已取消")
+
+# =====================================================================
+print("\n========== I. 用户管理 ==========")
+uname = "t_user_" + uuid.uuid4().hex[:5]
+err("I1 用户名为空", call("POST", "/users", ADM, {"username": "", "realName": "x", "roles": ["OPERATOR"]}), 400)
+err("I2 角色为空", call("POST", "/users", ADM, {"username": uname, "realName": "x", "roles": []}), 400)
+err("I3 角色不存在", call("POST", "/users", ADM, {"username": uname, "realName": "x", "roles": ["SUPERMAN"]}), 400)
+tu = ok("I4 新增用户(默认密码)", call("POST", "/users", ADM, {"username": uname, "realName": "测试用户", "roles": ["OPERATOR"], "workerNo": "T001"}),
+        lambda d: d["roles"] == ["OPERATOR"] and "password" not in d)
+err("I5 用户名重复", call("POST", "/users", ADM, {"username": uname, "realName": "x", "roles": ["OPERATOR"]}), 400)
+c, m, ld = login(uname)
+check("I6 新用户默认密码 123456 可登录", c == 200, m)
+TU = ld["token"] if ld else None
+ok("I7 停用用户", call("PUT", f"/users/{tu['id']}", ADM, {"realName": "测试用户", "status": 0, "roles": ["OPERATOR"]}), lambda d: d["status"] == 0)
+err("I8 停用后登录被拒 403", login(uname), 403)
+err("I9 停用后旧 Token 立即失效", call("GET", "/auth/me", TU), 401)
+ok("I10 重新启用", call("PUT", f"/users/{tu['id']}", ADM, {"realName": "测试用户", "status": 1, "roles": ["OPERATOR"]}), lambda d: d["status"] == 1)
+_, _, ld = login(uname); TU = ld["token"]
+ok("I11 启用后登录可用", call("GET", "/auth/me", TU), lambda d: d["username"] == uname)
+ok("I12 修改角色为 ENGINEER", call("PUT", f"/users/{tu['id']}", ADM, {"realName": "测试用户", "roles": ["ENGINEER"]}), lambda d: d["roles"] == ["ENGINEER"])
+check("I13 角色变更对旧 Token 立即生效", call("GET", "/auth/me", TU)[2]["roles"] == ["ENGINEER"])
+err("I14 密码过短", call("PUT", f"/users/{tu['id']}", ADM, {"realName": "测试用户", "password": "123", "roles": ["ENGINEER"]}), 400)
+ok("I15 修改密码", call("PUT", f"/users/{tu['id']}", ADM, {"realName": "测试用户", "password": "abc12345", "roles": ["ENGINEER"]}))
+err("I16 旧密码失效", login(uname), 401)
+check("I17 新密码可登录", login(uname, "abc12345")[0] == 200)
+err("I18 不能停用 admin(id=1)", call("PUT", "/users/1", ADM, {"status": 0, "roles": ["ADMIN"]}), 400)
+ok("I19 admin 的 ADMIN 角色不可被移除", call("PUT", "/users/1", ADM, {"roles": ["OPERATOR"]}))
+check("I19 admin 角色仍为 ADMIN", call("GET", "/auth/me", ADM)[2]["roles"] == ["ADMIN"])
+err("I20 不能删除 admin", call("DELETE", "/users/1", ADM), 400)
+err("I21 非管理员不能删除用户", call("DELETE", "/users/2", DIS), 403)
+ok("I22 测试用户(现已是工程师且无工单)上报一张工单", new_order(TU, dev=5, title="待删除用户工单"), lambda d: d["status"] == "待派单")
+err("I23 删除有关联工单的用户被拒", call("DELETE", f"/users/{tu['id']}", ADM), 400)
+# 用户关键字搜索
+ok("I25 用户搜索命中", call("GET", f"/users?keyword={uname}", ADM), lambda d: len(d) == 1)
+ok("I26 工程师下拉包含新工程师", call("GET", "/users/engineers", DIS), lambda d: tu["id"] in [u["id"] for u in d])
+
+# =====================================================================
+print("\n========== J. 文件上传 ==========")
+
+
+def upload(token, filename, content, ctype):
+    boundary = "----aiops" + uuid.uuid4().hex
+    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {ctype}\r\n\r\n").encode() + content + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(API + "/files/upload", data=body, method="POST",
+                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Authorization": "Bearer " + token})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            j = json.loads(resp.read().decode()); return j.get("code"), j.get("message"), j.get("data")
+    except urllib.error.HTTPError as e:
+        j = json.loads(e.read().decode()); return j.get("code"), j.get("message"), j.get("data")
+
+
+png = b"\x89PNG\r\n\x1a\n" + b"0" * 200
+up = ok("J1 上传 PNG 成功", upload(OPR, "a.png", png, "image/png"), lambda d: d["url"].startswith("/uploads/") and d["url"].endswith(".png"))
+with urllib.request.urlopen(BASE + up["url"], timeout=10) as r:
+    check("J2 上传文件可经 /uploads 访问且内容一致", r.status == 200 and r.headers.get("Content-Type", "").startswith("image/") and r.read() == png)
+err("J3 上传 .txt 被拒", upload(OPR, "a.txt", b"hello", "text/plain"), 400)
+err("J4 未登录不可上传", upload("", "a.png", png, "image/png"), 401)
+oi = ok("J5 工单携带图片 URL", new_order(dev=5, title="带图工单", imageUrl=up["url"]), lambda d: d["imageUrl"] == up["url"])
+ok("J6 取消带图工单", call("POST", f"/work-orders/{oi['id']}/cancel", DIS, {"reason": "测试"}), lambda d: d["status"] == "已取消")
+
+# =====================================================================
+print("\n========== K. 健壮性 ==========")
+req = urllib.request.Request(API + "/work-orders", data=b"{bad json", method="POST", headers={"Content-Type": "application/json", "Authorization": "Bearer " + ADM})
+try:
+    with urllib.request.urlopen(req, timeout=10) as r:
+        j = json.loads(r.read().decode()); check("K1 非法 JSON 请求体返回 400", j.get("code") == 400, str(j))
+except urllib.error.HTTPError as e:
+    j = json.loads(e.read().decode()); check("K1 非法 JSON 请求体返回 400", j.get("code") == 400, str(j))
+err("K2 字段类型错误(设备ID为字符串)", call("POST", "/work-orders", ADM, {"deviceId": "abc", "title": "x", "description": "y"}), 400)
+c, m, _ = call("GET", "/not-exist-route", ADM)
+check("K3 不存在的路由返回 404", c == 404, f"code={c}")
+err("K4 分页参数非法", call("GET", "/devices?page=abc", ADM), 400)
+ok("K5 AI 健康状态字段", call("GET", "/system/health", None), lambda d: d["ai"] is True and d["status"] == "UP")
+
+# =====================================================================
+print("\n========== L. 规则预警引擎 ==========")
+import re as _re
+
+# 准备三台临时设备：TD(正常, 维保逾期 + 振动) / TD2(停用) / TD3(正常, 振动：警告→忽略→严重)
+td = ok("L0 新增临时设备 TD（正常）", call("POST", "/devices", ADM, {"deviceNo": "T-ALT-1", "name": "测试预警设备", "categoryId": 1, "status": "正常"}),
+        lambda d: d["id"] and d["qrCode"] == "T-ALT-1")
+TD = td["id"]
+td2 = ok("L0 新增临时设备 TD2（停用）", call("POST", "/devices", ADM, {"deviceNo": "T-ALT-2", "name": "测试预警设备2", "categoryId": 1, "status": "停用"}),
+         lambda d: d["id"])
+TD2 = td2["id"]
+td3 = ok("L0 新增临时设备 TD3（正常）", call("POST", "/devices", ADM, {"deviceNo": "T-ALT-3", "name": "测试预警设备3", "categoryId": 1, "status": "正常"}),
+         lambda d: d["id"])
+TD3 = td3["id"]
+
+conn = db(); cur = conn.cursor()
+# TD：上次维保 40 天前、周期 30 天 -> 逾期 10 天（警告）；振动 4.8 mm/s（>4.5 警告，<7.1 严重）
+cur.execute("UPDATE device SET last_maintenance_date=DATE_SUB(CURDATE(), INTERVAL 40 DAY), maintenance_cycle_days=30 WHERE id=%s", (TD,))
+cur.execute("INSERT INTO device_metric(device_id, metric_key, metric_name, metric_value, unit) VALUES(%s,'vibration','振动烈度',4.8,'mm/s')", (TD,))
+# TD2：停用设备，即使指标与维保都严重超限也不应产生预警
+cur.execute("UPDATE device SET last_maintenance_date=DATE_SUB(CURDATE(), INTERVAL 200 DAY), maintenance_cycle_days=30 WHERE id=%s", (TD2,))
+cur.execute("INSERT INTO device_metric(device_id, metric_key, metric_name, metric_value, unit) VALUES(%s,'vibration','振动烈度',9.9,'mm/s')", (TD2,))
+# TD3：振动 4.8（警告）
+cur.execute("INSERT INTO device_metric(device_id, metric_key, metric_name, metric_value, unit) VALUES(%s,'vibration','振动烈度',4.8,'mm/s')", (TD3,))
+conn.close()
+
+
+def td_alerts(dev_id=None, rule_code=None):
+    c = db(); cu = c.cursor(pymysql.cursors.DictCursor)
+    q = "SELECT * FROM alert_record WHERE device_id=%s"; args = [dev_id or TD]
+    if rule_code:
+        q += " AND rule_code=%s"; args.append(rule_code)
+    q += " ORDER BY id"
+    cu.execute(q, args); rows = cu.fetchall(); c.close(); return rows
+
+
+def db_open_count():
+    c = db(); cu = c.cursor(); cu.execute("SELECT COUNT(*) FROM alert_record WHERE status='未处理'"); n = cu.fetchone()[0]; c.close(); return n
+
+
+ev1 = ok("L1 管理员手动评估规则引擎返回统计", call("POST", "/alerts/evaluate", ADM),
+         lambda d: all(k in d for k in ("rules", "devices", "checked", "created", "escalated", "suppressed", "open", "durationMs"))
+         and d["rules"] == 15 and d["devices"] == 20 + 3 and d["checked"] > 0)
+r_td = td_alerts()
+check("L2 TD 触发生成 2 条警告（VIBRATION_HIGH + MAINTENANCE_DUE）",
+      len(r_td) == 2 and {r["rule_code"] for r in r_td} == {"VIBRATION_HIGH", "MAINTENANCE_DUE"}
+      and all(r["level"] == "警告" and r["status"] == "未处理" for r in r_td),
+      f"rows={[(r['rule_code'], r['level'], r['status']) for r in r_td]}")
+check("L3 预警编号格式 AL+yyyyMMdd+3位流水", all(_re.match(r"^AL\d{11}$", r["alert_no"]) for r in r_td) and len({r["alert_no"] for r in r_td}) == len(r_td),
+      str([r["alert_no"] for r in r_td]))
+by_rule = {r["rule_code"]: r for r in r_td}
+check("L4 警告阈值与触发值正确（振动 4.8/4.5 mm/s；维保逾期 10/30 天）",
+      float(by_rule["VIBRATION_HIGH"]["metric_value"]) == 4.8 and float(by_rule["VIBRATION_HIGH"]["threshold"]) == 4.5
+      and by_rule["VIBRATION_HIGH"]["unit"] == "mm/s" and float(by_rule["MAINTENANCE_DUE"]["metric_value"]) == 10
+      and float(by_rule["MAINTENANCE_DUE"]["threshold"]) == 30 and "逾期维保 10 天" in by_rule["MAINTENANCE_DUE"]["message"],
+      str([(r["rule_code"], float(r["metric_value"]), float(r["threshold"]), r["message"]) for r in r_td]))
+check("L4 TD3 振动触发 1 条警告；停用设备 TD2 不产生任何预警", len(td_alerts(TD3)) == 1 and td_alerts(TD3)[0]["level"] == "警告" and len(td_alerts(TD2)) == 0,
+      f"td3={len(td_alerts(TD3))} td2={len(td_alerts(TD2))}")
+
+ev2 = ok("L5 重复评估去重：未处理预警不重复生成", call("POST", "/alerts/evaluate", ADM),
+         lambda d: d["created"] == 0 and d["escalated"] == 0 and len(td_alerts(TD)) == 2 and len(td_alerts(TD3)) == 1)
+check("L5 评估返回的未处理数与数据库一致", ev2["open"] == db_open_count(), f"api={ev2['open']} db={db_open_count()}")
+
+# 忽略（警告级）：TD3 的警告被忽略后，同级不再重复生成
+r3 = td_alerts(TD3, "VIBRATION_HIGH")[0]
+ig = ok("L6 管理员忽略 TD3 警告", call("POST", f"/alerts/{r3['id']}/ignore", ADM, {"note": "传感器待校准，先观察"}), 
+        lambda d: d["status"] == "已忽略" and d["handlerName"] == "系统管理员" and d["handledAt"] and d["handleNote"] == "传感器待校准，先观察")
+ev3 = ok("L7 已忽略的同级预警再次评估不重复生成", call("POST", "/alerts/evaluate", ADM),
+         lambda d: d["created"] == 0 and len(td_alerts(TD3)) == 1 and d["suppressed"] >= 1)
+# 升级：TD3 读数 7.5（>7.1 严重）→ 已忽略的「警告」升级为「严重」应重新告警
+conn = db(); cur = conn.cursor()
+cur.execute("INSERT INTO device_metric(device_id, metric_key, metric_name, metric_value, unit) VALUES(%s,'vibration','振动烈度',7.5,'mm/s')", (TD3,))
+# TD：维保逾期 50 天（>=30 严重）；振动 7.5（>7.1 严重）
+cur.execute("UPDATE device SET last_maintenance_date=DATE_SUB(CURDATE(), INTERVAL 80 DAY) WHERE id=%s", (TD,))
+cur.execute("INSERT INTO device_metric(device_id, metric_key, metric_name, metric_value, unit) VALUES(%s,'vibration','振动烈度',7.5,'mm/s')", (TD,))
+conn.close()
+ev4 = ok("L8 读数升高触发升级：已忽略的警告→严重重新告警，未处理预警原记录升级", call("POST", "/alerts/evaluate", ADM),
+         lambda d: d["created"] == 1 and d["escalated"] == 2)
+r3b = td_alerts(TD3)
+check("L8 TD3：旧记录保持已忽略(警告)，新生成 1 条未处理(严重)", len(r3b) == 2 and r3b[0]["status"] == "已忽略" and r3b[0]["level"] == "警告"
+      and r3b[1]["status"] == "未处理" and r3b[1]["level"] == "严重" and float(r3b[1]["threshold"]) == 7.1 and r3b[1]["id"] != r3b[0]["id"],
+      str([(r["id"], r["level"], r["status"]) for r in r3b]))
+r_td = td_alerts(TD)
+td_by_rule = {r["rule_code"]: r for r in r_td}
+check("L8 TD：两条未处理预警原地升级为严重，记录数不变", len(r_td) == 2 and all(r["level"] == "严重" and r["status"] == "未处理" for r in r_td)
+      and float(td_by_rule["VIBRATION_HIGH"]["threshold"]) == 7.1
+      and float(td_by_rule["MAINTENANCE_DUE"]["metric_value"]) == 50,
+      str([(r["id"], r["rule_code"], r["level"], float(r["threshold"]), float(r["metric_value"])) for r in r_td]))
+ok("L8 管理员忽略 TD3 严重预警（后续同严重级别不再重复告警）", call("POST", f"/alerts/{r3b[1]['id']}/ignore", ADM, {"note": "已知问题"}), lambda d: d["status"] == "已忽略")
+
+# 忽略 TD 的振动预警（严重）：现场确认误报 -> 不再重复；插入更高读数仍为严重也抑制
+vrow = [r for r in r_td if r["rule_code"] == "VIBRATION_HIGH"][0]
+ok("L9 管理员忽略 TD 振动(严重)预警", call("POST", f"/alerts/{vrow['id']}/ignore", ADM, {"note": "现场确认探头松动，误报"}), lambda d: d["status"] == "已忽略")
+ok("L9 忽略后再次评估不重复生成", call("POST", "/alerts/evaluate", ADM), lambda d: d["created"] == 0 and len(td_alerts(TD, "VIBRATION_HIGH")) == 1)
+conn = db(); cur = conn.cursor()
+cur.execute("INSERT INTO device_metric(device_id, metric_key, metric_name, metric_value, unit) VALUES(%s,'vibration','振动烈度',8.2,'mm/s')", (TD,))
+conn.close()
+ok("L10 已忽略严重预警，新读数仍为严重级别也不重复告警（仅警告→严重才重新告警）", call("POST", "/alerts/evaluate", ADM),
+   lambda d: d["created"] == 0 and len(td_alerts(TD, "VIBRATION_HIGH")) == 1)
+
+# 处理流程与权限：TD 的维保预警（严重、未处理）
+mrow = [r for r in td_alerts(TD, "MAINTENANCE_DUE") if r["status"] == "未处理"][0]
+err("L11 操作工无权处理预警", call("POST", f"/alerts/{mrow['id']}/handle", OPR, {"note": "x"}), 403)
+err("L11 操作工无权忽略预警", call("POST", f"/alerts/{mrow['id']}/ignore", OPR, {"note": "x"}), 403)
+h = ok("L12 工程师处理预警 -> 已处理并记录处理人", call("POST", f"/alerts/{mrow['id']}/handle", ENG, {"note": "已补做维保并更换润滑脂"}),
+       lambda d: d["status"] == "已处理" and d["handlerName"] == "王强" and d["handledAt"] and d["handleNote"] == "已补做维保并更换润滑脂")
+err("L13 已处理预警不可重复处理", call("POST", f"/alerts/{mrow['id']}/handle", ADM, {"note": "x"}), 400)
+err("L13 已处理预警不可再忽略", call("POST", f"/alerts/{mrow['id']}/ignore", ADM, {"note": "x"}), 400)
+err("L13 忽略不存在的预警", call("POST", "/alerts/999999/handle", ADM, {"note": "x"}), 400)
+ev5 = ok("L14 已处理且无新证据（逾期仍 50 天）再次评估不重复生成", call("POST", "/alerts/evaluate", ADM),
+         lambda d: d["created"] == 0 and len(td_alerts(TD, "MAINTENANCE_DUE")) == 1 and d["suppressed"] >= 2)
+# 逾期加剧：40 -> 80 天（超过处置时记录的 50 天）→ 重新告警
+time.sleep(1.1)
+conn = db(); cur = conn.cursor()
+cur.execute("UPDATE device SET last_maintenance_date=DATE_SUB(CURDATE(), INTERVAL 110 DAY) WHERE id=%s", (TD,))
+conn.close()
+ev6 = ok("L15 维保逾期加剧（逾期 80 天 > 处置时 50 天）重新生成预警", call("POST", "/alerts/evaluate", ADM),
+         lambda d: d["created"] == 1 and len(td_alerts(TD, "MAINTENANCE_DUE")) == 2)
+mrows = td_alerts(TD, "MAINTENANCE_DUE")
+check("L15 新预警为未处理/严重，旧预警保持已处理", mrows[0]["status"] == "已处理" and mrows[1]["status"] == "未处理" and mrows[1]["level"] == "严重"
+      and float(mrows[1]["metric_value"]) == 80 and mrows[1]["id"] != mrows[0]["id"], str([(r["id"], r["status"], r["level"], float(r["metric_value"])) for r in mrows]))
+ig2 = ok("L16 调度员忽略新预警", call("POST", f"/alerts/{mrows[1]['id']}/ignore", DIS, {"note": "已排期本月大修"}), lambda d: d["status"] == "已忽略" and d["handlerName"] == "李建国")
+ok("L16 忽略后评估不再生成", call("POST", "/alerts/evaluate", ADM), lambda d: d["created"] == 0 and len(td_alerts(TD, "MAINTENANCE_DUE")) == 2)
+
+# 规则读取 / 校验 / 权限
+rules = ok("L17 规则列表 15 条且全部启用", call("GET", "/alerts/rules", ADM), lambda d: len(d) == 15 and all(r["enabled"] == 1 for r in d))
+ok("L17 操作工可只读规则列表", call("GET", "/alerts/rules", OPR), lambda d: len(d) == 15)
+err("L18 操作工无权修改规则", call("PUT", f"/alerts/rules/{rules[0]['id']}", OPR, {"enabled": 0}), 403)
+err("L18 工程师无权修改规则", call("PUT", f"/alerts/rules/{rules[0]['id']}", ENG, {"enabled": 0}), 403)
+err("L19 非法比较符被拒", call("PUT", f"/alerts/rules/{rules[0]['id']}", ADM, {"operator": "=="}), 400)
+err("L19 严重阈值小于警告阈值（> 类规则）被拒", call("PUT", f"/alerts/rules/{rules[0]['id']}", ADM, {"operator": ">", "warnValue": 5, "critValue": 4}), 400)
+err("L19 负阈值被拒", call("PUT", f"/alerts/rules/{rules[0]['id']}", ADM, {"warnValue": -1}), 400)
+err("L19 enabled 非 0/1 被拒", call("PUT", f"/alerts/rules/{rules[0]['id']}", ADM, {"enabled": 2}), 400)
+err("L19 规则不存在", call("PUT", "/alerts/rules/999999", ADM, {"enabled": 1}), 400)
+mr = [r for r in rules if r["ruleCode"] == "MAINTENANCE_DUE"][0]
+ok("L20 管理员停用规则", call("PUT", f"/alerts/rules/{mr['id']}", ADM, {"enabled": 0}), lambda d: d["enabled"] == 0)
+ok("L20 管理员恢复启用规则", call("PUT", f"/alerts/rules/{mr['id']}", ADM, {"enabled": 1}), lambda d: d["enabled"] == 1)
+err("L21 操作工无权手动评估", call("POST", "/alerts/evaluate", OPR), 403)
+err("L21 工程师无权手动评估", call("POST", "/alerts/evaluate", ENG), 403)
+
+# 汇总 / 列表 / 筛选 / 看板一致性
+conn = db(); cur = conn.cursor()
+cur.execute("SELECT status, COUNT(*) FROM alert_record GROUP BY status"); ast = dict(cur.fetchall())
+cur.execute("SELECT COUNT(*) FROM alert_record WHERE status='未处理' AND level='严重'"); db_sev = cur.fetchone()[0]
+cur.execute("SELECT COUNT(*) FROM alert_record WHERE status='未处理' AND level='警告'"); db_warn = cur.fetchone()[0]
+cur.execute("SELECT COUNT(*) FROM alert_record"); db_all = cur.fetchone()[0]
+cur.execute("SELECT alert_no FROM alert_record WHERE device_id=%s ORDER BY id LIMIT 1", (TD,)); td_no = cur.fetchone()[0]
+cur.execute("SELECT alert_no FROM alert_record WHERE status='未处理'"); open_nos = {r[0] for r in cur.fetchall()}
+conn.close()
+sm = ok("L22 预警汇总统计可读", call("GET", "/alerts/summary", ADM), lambda d: d["total"] == db_all and d["open"] == ast.get("未处理", 0)
+        and d["severe"] == db_sev and d["warning"] == db_warn and d["handled"] == ast.get("已处理", 0) and d["ignored"] == ast.get("已忽略", 0)
+        and d["rulesTotal"] == 15 and d["rulesEnabled"] == 15)
+check("L22 汇总 recent 未处理数 = min(5, open) 且严重优先", len(sm["recent"]) == min(5, sm["open"]) and all(r["status"] == "未处理" for r in sm["recent"])
+      and [r["level"] for r in sm["recent"]] == sorted([r["level"] for r in sm["recent"]], key=lambda x: 0 if x == "严重" else 1),
+      str([(r["alertNo"], r["level"]) for r in sm["recent"]]))
+pg = ok("L23 预警分页列表", call("GET", "/alerts?page=1&size=5", ADM), lambda d: d["total"] == db_all and len(d["records"]) == 5 and all(r["status"] == "未处理" or r["status"] in ("已处理", "已忽略") for r in d["records"]))
+flt = ok("L23 状态+级别组合筛选", call("GET", "/alerts?status=未处理&level=严重&page=1&size=50", ADM),
+         lambda d: d["total"] == db_sev and all(r["status"] == "未处理" and r["level"] == "严重" for r in d["records"]))
+kw = ok("L23 关键字按预警编号搜索", call("GET", f"/alerts?keyword={td_no}", ADM), lambda d: d["total"] == 1 and d["records"][0]["alertNo"] == td_no)
+ok("L23 关键字无匹配返回空列表", call("GET", "/alerts?keyword=zzz_none_999", ADM), lambda d: d["total"] == 0 and d["records"] == [])
+dash3 = ok("L24 看板预警卡片与预警库一致", call("GET", "/dashboard/summary", ADM),
+           lambda d: d["alertOpen"] == ast.get("未处理", 0) and d["alertSevere"] == db_sev and d["alertWarning"] == db_warn
+           and len(d["recentAlerts"]) == min(5, ast.get("未处理", 0))
+           and all(r["alertNo"] in open_nos and r["level"] in ("严重", "警告") and r.get("message") for r in d["recentAlerts"])
+           and d["recentAlerts"][0]["level"] == "严重")
+ok("L25 操作工可读预警列表与汇总", call("GET", "/alerts/summary", OPR), lambda d: d["total"] == db_all)
+
+# =====================================================================
+print("\n========== M. 绩效统计 ==========")
+conn = db(); cur = conn.cursor()
+# 先清理 L 段临时预警设备（T-ALT-1/2/3），使后续 M/N 段（及图谱重建）面对的就是 20 台种子设备
+cur.execute("DELETE FROM alert_record WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
+cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
+cur.execute("DELETE FROM device WHERE device_no LIKE 'T-ALT-%'")
+
+
+def scalar(sql, args=None):
+    cur.execute(sql, args or ())
+    return cur.fetchone()[0]
+
+
+perf = ok("M1 管理员获取绩效统计", call("GET", "/stats/performance", ADM),
+          lambda d: all(k in d for k in ("overview", "engineers", "monthly", "topFaults", "onTimeThresholdHours")) and len(d["engineers"]) >= 2)
+ok("M2 调度员可查看绩效统计", call("GET", "/stats/performance", DIS), lambda d: "overview" in d)
+err("M3 操作工无权查看绩效统计", call("GET", "/stats/performance", OPR), 403)
+err("M4 工程师无权查看绩效统计", call("GET", "/stats/performance", ENG), 403)
+o = perf["overview"]
+db_valid = scalar("SELECT COUNT(*) FROM work_order WHERE status<>'已取消'")
+db_arch = scalar("SELECT COUNT(*) FROM work_order WHERE status='已归档'")
+db_active = scalar("SELECT COUNT(*) FROM work_order WHERE status IN ('待派单','待接单','维修中','待验收')")
+check("M5 有效工单数（不含已取消）与库一致", o["orderTotal"] == db_valid, f"api={o['orderTotal']} db={db_valid}")
+check("M6 已归档数一致", o["orderArchived"] == db_arch, f"api={o['orderArchived']} db={db_arch}")
+check("M7 在办工单数一致", o["orderActive"] == db_active, f"api={o['orderActive']} db={db_active}")
+check("M8 整体完成率 = 已归档 / 有效工单", abs(o["completionRate"] - round(db_arch * 100.0 / max(1, db_valid), 1)) < 0.11, f"api={o['completionRate']}")
+db_avg_repair = float(scalar("SELECT AVG(repair_hours) FROM work_order WHERE status='已归档' AND repair_hours IS NOT NULL") or 0)
+db_avg_resp = float(scalar("SELECT AVG(TIMESTAMPDIFF(MINUTE, created_at, accepted_at))/60 FROM work_order WHERE status<>'已取消' AND accepted_at IS NOT NULL") or 0)
+db_avg_resolve = float(scalar("SELECT AVG(TIMESTAMPDIFF(MINUTE, created_at, archived_at))/60 FROM work_order WHERE status='已归档' AND archived_at IS NOT NULL") or 0)
+db_den = scalar("SELECT COUNT(*) FROM work_order WHERE status='已归档' AND accepted_at IS NOT NULL AND completed_at IS NOT NULL")
+db_num = scalar("SELECT COUNT(*) FROM work_order WHERE status='已归档' AND accepted_at IS NOT NULL AND completed_at IS NOT NULL AND TIMESTAMPDIFF(MINUTE, accepted_at, completed_at) <= 480")
+check("M9 平均维修工时 MTTR 与库一致", abs(o["avgRepairHours"] - round(db_avg_repair, 1)) < 0.11, f"api={o['avgRepairHours']} db={db_avg_repair:.2f}")
+check("M10 平均响应时长（上报→接单）与库一致", abs(o["avgResponseHours"] - round(db_avg_resp, 1)) < 0.11, f"api={o['avgResponseHours']} db={db_avg_resp:.2f}")
+check("M11 平均闭环时长（上报→归档）与库一致", abs(o["avgResolveHours"] - round(db_avg_resolve, 1)) < 0.11, f"api={o['avgResolveHours']} db={db_avg_resolve:.2f}")
+check("M12 8 小时内完成率与库一致", abs(o["onTimeRate"] - round(db_num * 100.0 / max(1, db_den), 1)) < 0.11, f"api={o['onTimeRate']} db={db_num}/{db_den}")
+db_eng = scalar("SELECT COUNT(DISTINCT u.id) FROM sys_user u JOIN sys_user_role ur ON ur.user_id=u.id JOIN sys_role r ON r.id=ur.role_id WHERE r.code='ENGINEER'")
+eng_names = {e["name"] for e in perf["engineers"]}
+check("M13 工程师人数与数据库一致（含 I 段临时测试工程师；孤儿角色行不计入）",
+      o["engineerCount"] == db_eng and len(perf["engineers"]) == db_eng and {"王强", "赵敏"} <= eng_names,
+      f"api={o['engineerCount']} list={len(perf['engineers'])} db={db_eng} names={eng_names}")
+for e in perf["engineers"]:
+    uid = e["userId"]
+    asg = scalar("SELECT COUNT(*) FROM work_order WHERE assignee_id=%s AND status<>'已取消'", (uid,))
+    arc = scalar("SELECT COUNT(*) FROM work_order WHERE assignee_id=%s AND status='已归档'", (uid,))
+    act = scalar("SELECT COUNT(*) FROM work_order WHERE assignee_id=%s AND status IN ('待派单','待接单','维修中','待验收')", (uid,))
+    arp = float(scalar("SELECT AVG(repair_hours) FROM work_order WHERE assignee_id=%s AND status='已归档' AND repair_hours IS NOT NULL", (uid,)) or 0)
+    asum = float(scalar("SELECT COALESCE(SUM(repair_hours),0) FROM work_order WHERE assignee_id=%s AND status='已归档' AND repair_hours IS NOT NULL", (uid,)) or 0)
+    u_den = scalar("SELECT COUNT(*) FROM work_order WHERE assignee_id=%s AND status='已归档' AND accepted_at IS NOT NULL AND completed_at IS NOT NULL", (uid,))
+    u_num = scalar("SELECT COUNT(*) FROM work_order WHERE assignee_id=%s AND status='已归档' AND accepted_at IS NOT NULL AND completed_at IS NOT NULL AND TIMESTAMPDIFF(MINUTE, accepted_at, completed_at) <= 480", (uid,))
+    u_resp = float(scalar("SELECT AVG(TIMESTAMPDIFF(MINUTE, created_at, accepted_at))/60 FROM work_order WHERE assignee_id=%s AND status<>'已取消' AND accepted_at IS NOT NULL", (uid,)) or 0)
+    u_res = float(scalar("SELECT AVG(TIMESTAMPDIFF(MINUTE, created_at, archived_at))/60 FROM work_order WHERE assignee_id=%s AND status='已归档' AND archived_at IS NOT NULL", (uid,)) or 0)
+    cond = (e["assigned"] == asg and e["archived"] == arc and e["active"] == act
+            and abs(e["completionRate"] - round(arc * 100.0 / max(1, asg), 1)) < 0.11
+            and abs(e["avgRepairHours"] - round(arp, 1)) < 0.11
+            and abs(e["totalRepairHours"] - round(asum, 1)) < 0.11
+            and abs(e["avgResponseHours"] - round(u_resp, 1)) < 0.11
+            and abs(e["avgResolveHours"] - round(u_res, 1)) < 0.11
+            and abs(e["onTimeRate"] - round(u_num * 100.0 / max(1, u_den), 1)) < 0.11
+            and sum(e["byUrgency"].values()) == arc and sum(e["byMonth"].values()) == arc
+            and e["urgentArchived"] == e["byUrgency"].get("高", 0))
+    check(f"M14 工程师 {e['name']} 各项指标与数据库逐项一致", cond,
+          f"api={ {k: e[k] for k in ('assigned','archived','active','completionRate','avgRepairHours','totalRepairHours','avgResponseHours','avgResolveHours','onTimeRate')} } db={(asg, arc, act, round(arp,1), round(u_resp,1), round(u_res,1), u_num, u_den)}")
+monthly = perf["monthly"]
+check("M15 近 6 月趋势为 6 个月且末月为当月", len(monthly) == 6 and monthly[-1]["month"] == time.strftime("%Y-%m") and [m["month"] for m in monthly] == sorted(m["month"] for m in monthly),
+      str([m["month"] for m in monthly]))
+okm = True; mdetail = []
+for m in monthly:
+    dbm = scalar("SELECT COUNT(*) FROM work_order WHERE status='已归档' AND DATE_FORMAT(archived_at,'%%Y-%%m')=%s", (m["month"],))
+    esum = sum(m.get(e["name"], 0) for e in perf["engineers"])
+    okm &= (m["total"] == dbm and esum == m["total"])
+    mdetail.append((m["month"], m["total"], dbm, esum))
+check("M16 每月归档数=数据库归档数=各工程师分月之和", okm, str(mdetail))
+cur.execute("SELECT fault_type, COUNT(*) c FROM work_order WHERE status='已归档' GROUP BY fault_type ORDER BY c DESC")
+dbf = dict(cur.fetchall())
+tf = perf["topFaults"]
+top8_vals = sorted(dbf.values(), reverse=True)[:8]
+check("M17 故障类型 TOP8 与库一致且按数量降序（并列按任意顺序）",
+      len(tf) == min(8, len(dbf)) and all(tf[i]["value"] >= tf[i + 1]["value"] for i in range(len(tf) - 1))
+      and all(dbf.get(x["name"]) == x["value"] for x in tf) and sorted(x["value"] for x in tf) == sorted(top8_vals)
+      and len({x["name"] for x in tf}) == len(tf),
+      f"api={[(x['name'], x['value']) for x in tf]} db={dbf}")
+check("M18 按期完成阈值 8 小时", perf["onTimeThresholdHours"] == 8.0)
+conn.close()
+
+# =====================================================================
+print("\n========== N. Neo4j 知识图谱增强检索 ==========")
+# 先清理 D/I/J 段创建的测试工单：图谱按「已归档工单」聚合 HAS_FAULT，测试工单会改变关系数，需在种子工单基础上验收 71/202
+_c = db(); _cur = _c.cursor()
+_cur.execute("SELECT id FROM work_order WHERE id > %s", (START_MAX_ID,))
+_tmp_ids = [r[0] for r in _cur.fetchall()]
+if _tmp_ids:
+    _ph = ",".join(["%s"] * len(_tmp_ids))
+    _cur.execute(f"DELETE FROM work_order_log WHERE order_id IN ({_ph})", _tmp_ids)
+    _cur.execute(f"DELETE FROM work_order_part WHERE order_id IN ({_ph})", _tmp_ids)
+    _cur.execute(f"DELETE FROM work_order WHERE id IN ({_ph})", _tmp_ids)
+    print(f"   已清理测试工单 {len(_tmp_ids)} 张（ids {_tmp_ids[0]}~{_tmp_ids[-1]}），后续图谱重建基于 53 张种子工单")
+_c.close()
+gs = ok("N1 图谱统计接口可用且已连接", call("GET", "/ai/graph/stats", ADM),
+        lambda d: d["enabled"] is True and d["connected"] is True and d["nodes"] >= 70 and d["relationships"] >= 190
+        and d["labels"].get("Fault", 0) >= 20 and d["labels"].get("Document") == 8 and "MENTIONS" in d["relationTypes"])
+ok("N2 操作工可只读图谱统计", call("GET", "/ai/graph/stats", OPR), lambda d: d["connected"] is True)
+err("N3 操作工无权重建图谱", call("POST", "/ai/graph/rebuild", OPR), 403)
+err("N4 工程师无权重建图谱", call("POST", "/ai/graph/rebuild", ENG), 403)
+rb = ok("N5 管理员重建图谱：71 节点 / 202 关系 / 22 故障 / 8 文档", call("POST", "/ai/graph/rebuild", ADM, timeout=180),
+        lambda d: d["rebuilt"] is True and d["nodes"] == 71 and d["relationships"] == 202 and d["faults"] == 22 and d["documents"] == 8
+        and d["devices"] == 20 and d["parts"] == 12 and d["docFaultLinks"] > 0)
+aist = ok("N6 /ai/status 返回图谱状态", call("GET", "/ai/status", OPR), lambda d: d["healthy"] is True and d.get("graph", {}).get("connected") is True and d["graph"]["nodes"] == 71)
+gq = ok("N7 图谱查询：1号空压机 + 排气温度高", call("POST", "/ai/graph/query", ADM, {"question": "1号空压机排气温度高是什么原因？", "deviceId": 1}),
+        lambda d: d["enabled"] is True and len(d["facts"]) >= 3 and len(d["docTitles"]) >= 1 and all(k in d["facts"][0] for k in ("subject", "relation", "object")))
+check("N7 图谱查询结果包含设备类别/历史故障/关联文档/常用备件", any("属于设备类别" == f["relation"] for f in gq["facts"]) and any("历史故障" == f["relation"] for f in gq["facts"])
+      and any("参考文档" == f["relation"] for f in gq["facts"]) and any("常用备件" == f["relation"] for f in gq["facts"]) and "1号空压机" in gq["facts"][0]["subject"],
+      str(gq["facts"][:4]))
+gq2 = call("POST", "/ai/graph/query", ADM, {"question": "2号离心泵轴承温度高", "deviceId": 9})
+check("N8 图谱查询：2号离心泵返回自身图谱事实（不串设备）", gq2[0] == 200 and len(gq2[2]["facts"]) >= 1 and "2号离心泵" in gq2[2]["facts"][0]["subject"], str(gq2[2].get("facts", [])[:2]))
+gq3 = call("POST", "/ai/graph/query", ADM, {"question": "完全不相关zzz问题"})
+check("N9 图谱查询无命中时返回空事实不报错", gq3[0] == 200 and gq3[2]["facts"] == [], f"code={gq3[0]} facts={len(gq3[2].get('facts', [])) if gq3[2] else None}")
+
+# AI 服务 GraphRAG（force_extractive 跳过 LLM，秒级返回）：答案中包含【知识图谱关联（Neo4j）】段并带回 graph_facts / graph_docs
+req2 = urllib.request.Request("http://127.0.0.1:8000/ai/ask", data=json.dumps({"question": "1号空压机排气温度高是什么原因？", "device_id": 1, "force_extractive": True}, ensure_ascii=False).encode("utf-8"),
+                              method="POST", headers={"Content-Type": "application/json; charset=utf-8"})
+with urllib.request.urlopen(req2, timeout=90) as resp:
+    ra = json.loads(resp.read().decode("utf-8"))
+check("N10 GraphRAG：检索路由含知识图谱检索与图谱加权", any("知识图谱检索" in x for x in ra["route"]) and any("图谱加权" in x for x in ra["route"]), str(ra["route"]))
+check("N11 GraphRAG：回答与响应携带图谱事实与关联文档", len(ra.get("graph_facts") or []) >= 3 and len(ra.get("graph_docs") or []) >= 1 and "知识图谱关联" in ra["answer"],
+      f"facts={len(ra.get('graph_facts') or [])} docs={len(ra.get('graph_docs') or [])}")
+check("N12 GraphRAG：引用来源带 graphBoost 图谱加权（+0.06）", any((c.get("graphBoost") or 0) > 0 for c in ra["citations"]),
+      str([(c.get("title"), c.get("graphBoost")) for c in ra["citations"][:5]]))
+ok("N13 图谱接口参数校验：不存在的设备 ID 提问不崩溃", call("POST", "/ai/graph/query", ADM, {"question": "空压机异响", "deviceId": 99999}), lambda d: isinstance(d.get("facts"), list))
+
+# =====================================================================
+# 清理：恢复工单/日志/备件消耗到测试前状态，恢复库存，删除测试用户与上传文件
+print("\n========== 清理测试数据 ==========")
+conn = db(); cur = conn.cursor()
+cur.execute("DELETE FROM alert_record WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
+cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
+cur.execute("DELETE FROM device WHERE device_no LIKE 'T-ALT-%'")
+cur.execute("SELECT id FROM work_order WHERE id > %s", (START_MAX_ID,))
+ids = [r[0] for r in cur.fetchall()]
+if ids:
+    ph = ",".join(["%s"] * len(ids))
+    cur.execute(f"DELETE FROM work_order_log WHERE order_id IN ({ph})", ids)
+    cur.execute(f"DELETE FROM work_order_part WHERE order_id IN ({ph})", ids)
+    cur.execute(f"DELETE FROM work_order WHERE id IN ({ph})", ids)
+cur.execute("UPDATE spare_part SET stock=%s WHERE id=1", (STOCK0,))
+cur.execute("DELETE FROM ai_message WHERE conversation_id > 1")
+cur.execute("DELETE FROM ai_conversation WHERE id > 1")
+cur.execute("DELETE FROM sys_user_role WHERE user_id IN (SELECT id FROM sys_user WHERE username LIKE 't\\_user\\_%')")
+cur.execute("DELETE FROM sys_user WHERE username LIKE 't\\_user\\_%'")
+cur.execute("DELETE FROM sys_user_role WHERE user_id NOT IN (SELECT id FROM sys_user)")
+cur.execute("SELECT status, COUNT(*) FROM device GROUP BY status"); print("   设备状态分布:", dict(cur.fetchall()))
+cur.execute("SELECT COUNT(*) FROM work_order"); print("   工单总数:", cur.fetchone()[0], "(起始", START_MAX_ID, ")")
+cur.execute("SELECT stock FROM spare_part WHERE id=1"); print("   SP-001 库存:", cur.fetchone()[0])
+conn.close()
+if up:
+    import os
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend", "uploads", up["fileName"])
+    if os.path.exists(p):
+        os.remove(p); print("   已删除测试上传文件")
+
+# =====================================================================
+print("\n========== 汇总 ==========")
+fails = [r for r in RESULTS if not r[0]]
+print(f"共 {len(RESULTS)} 项，通过 {len(RESULTS) - len(fails)}，失败 {len(fails)}")
+for _, name, detail in fails:
+    print("  FAIL:", name, "--", detail)
+sys.exit(1 if fails else 0)

@@ -1,0 +1,111 @@
+page {
+  background: #f6f1e8;
+  color: #26221e;
+  font-size: 28rpx;
+  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.page-wrap {
+  padding: 24rpx;
+}
+
+.card {
+  background: #ffffff;
+  border-radius: 20rpx;
+  padding: 24rpx;
+  margin-bottom: 20rpx;
+  box-shadow: 0 4rpx 16rpx rgba(60, 40, 20, 0.06);
+}
+
+.card-title {
+  font-size: 30rpx;
+  font-weight: 700;
+  margin-bottom: 16rpx;
+  padding-left: 14rpx;
+  border-left: 8rpx solid #8c1d25;
+  line-height: 1.2;
+}
+
+.muted {
+  color: #8a7c6e;
+  font-size: 24rpx;
+}
+
+.tag {
+  display: inline-block;
+  padding: 4rpx 14rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
+  line-height: 1.5;
+}
+
+.tag-red { background: #fbe9e7; color: #c0392b; }
+.tag-orange { background: #fdf1dc; color: #b0741f; }
+.tag-blue { background: #e8effa; color: #2f5da8; }
+.tag-green { background: #e7f4ea; color: #2f6b46; }
+.tag-gray { background: #f0ece6; color: #8a7c6e; }
+.tag-purple { background: #efe9f8; color: #6b48a0; }
+
+.btn-primary {
+  background: #8c1d25 !important;
+  color: #fff !important;
+  border-radius: 14rpx !important;
+  font-size: 30rpx !important;
+}
+.btn-primary[disabled] { opacity: 0.5; }
+
+.btn-plain {
+  background: #fff !important;
+  color: #8c1d25 !important;
+  border: 2rpx solid #8c1d25 !important;
+  border-radius: 14rpx !important;
+  font-size: 28rpx !important;
+}
+
+.field {
+  margin-bottom: 22rpx;
+}
+.field-label {
+  font-size: 26rpx;
+  color: #5b4d41;
+  margin-bottom: 10rpx;
+}
+.field-input {
+  background: #faf7f2;
+  border: 2rpx solid #eadfd0;
+  border-radius: 14rpx;
+  padding: 18rpx 20rpx;
+  font-size: 28rpx;
+  min-height: 44rpx;
+}
+.field-picker {
+  background: #faf7f2;
+  border: 2rpx solid #eadfd0;
+  border-radius: 14rpx;
+  padding: 18rpx 20rpx;
+  font-size: 28rpx;
+  color: #26221e;
+}
+.field-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 180rpx;
+  background: #faf7f2;
+  border: 2rpx solid #eadfd0;
+  border-radius: 14rpx;
+  padding: 18rpx 20rpx;
+  font-size: 28rpx;
+}
+.placeholder { color: #b3a89c; }
+
+.empty {
+  text-align: center;
+  color: #a99d90;
+  padding: 80rpx 0;
+  font-size: 26rpx;
+}
+
+.row { display: flex; align-items: center; }
+.between { justify-content: space-between; }
+.flex1 { flex: 1; }
+.pre { white-space: pre-wrap; word-break: break-word; line-height: 1.7; }

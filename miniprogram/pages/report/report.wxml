@@ -1,0 +1,51 @@
+<view class="page-wrap">
+  <view class="card">
+    <view class="field">
+      <view class="field-label">故障设备 <text class="req">*</text></view>
+      <picker mode="selector" range="{{deviceNames}}" value="{{deviceIndex}}" bindchange="onDeviceChange">
+        <view class="field-picker">
+          <text wx:if="{{deviceIndex >= 0}}">{{deviceNames[deviceIndex]}}</text>
+          <text wx:else class="placeholder">请选择发生故障的设备</text>
+        </view>
+      </picker>
+      <view wx:if="{{deviceFromScan}}" class="muted" style="margin-top: 8rpx;">已通过扫码自动识别设备</view>
+    </view>
+
+    <view class="field">
+      <view class="field-label">故障标题 <text class="req">*</text></view>
+      <input class="field-input" placeholder="如：2号空压机排气温度高报警" placeholder-class="placeholder" maxlength="60" value="{{title}}" data-field="title" bindinput="onInput" />
+    </view>
+
+    <view class="field">
+      <view class="field-label">故障类型</view>
+      <picker mode="selector" range="{{faultTypes}}" value="{{faultIndex}}" bindchange="onFaultChange">
+        <view class="field-picker">{{faultTypes[faultIndex]}}</view>
+      </picker>
+    </view>
+
+    <view class="field">
+      <view class="field-label">紧急程度</view>
+      <view class="urgency-row">
+        <view wx:for="{{urgencies}}" wx:key="*this" class="urgency-item {{urgency === item ? 'urgency-active' : ''}}" data-value="{{item}}" bindtap="setUrgency">{{item}}</view>
+      </view>
+    </view>
+
+    <view class="field">
+      <view class="field-label">故障描述 <text class="req">*</text></view>
+      <textarea class="field-textarea" placeholder="描述故障现象、发生时间、报警信息等" placeholder-class="placeholder" maxlength="500" value="{{description}}" data-field="description" bindinput="onInput" />
+    </view>
+
+    <view class="field">
+      <view class="field-label">现场照片（可选）</view>
+      <view class="upload-box" bindtap="chooseImage">
+        <image wx:if="{{localImage}}" src="{{localImage}}" mode="aspectFill" class="upload-img" />
+        <view wx:else class="upload-plus">+</view>
+      </view>
+      <view wx:if="{{uploading}}" class="muted" style="margin-top: 8rpx;">图片上传中…</view>
+      <view wx:if="{{imageUrl && !uploading}}" class="muted" style="margin-top: 8rpx;">照片已上传</view>
+    </view>
+  </view>
+
+  <button class="btn-primary" loading="{{submitting}}" bindtap="submit">提交工单</button>
+  <view class="muted" style="text-align: center; margin-top: 16rpx;">提交后工单进入「待派单」，由调度员派发给维修工程师</view>
+</view>

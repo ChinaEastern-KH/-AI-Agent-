@@ -1,0 +1,729 @@
+# -*- coding: utf-8 -*-
+"""
+管理后台真实浏览器端到端测试（Playwright + 本机 Edge，无头模式）
+用法：python scripts\\ui_e2e.py
+覆盖：登录/登出、运维总览、设备台账（查询/详情/二维码/新增/编辑/删除）、
+      工单全流程（上报→派单→接单→完成→归档，跨 3 个角色真实点击）、
+      AI 智能诊断（含大模型回答与会话）、知识库（检索/查看/新增/编辑/删除）、
+      备件管理、用户管理、角色菜单与路由守卫。
+测试数据在结束时清理；截图保存在 .runtime\\ui_shots\\
+"""
+import json
+import re
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import pymysql
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parent.parent
+BASE = "http://127.0.0.1:5173"
+API = "http://127.0.0.1:8080/api"
+SHOTS = ROOT / ".runtime" / "ui_shots"
+SHOTS.mkdir(parents=True, exist_ok=True)
+
+RESULTS = []
+BAD_RESP = []
+PAGE_ERRORS = []
+
+
+def check(name, cond, detail=""):
+    RESULTS.append((bool(cond), name, detail))
+    print(("[PASS] " if cond else "[FAIL] ") + name + ("" if cond else f"  -- {detail}"))
+
+
+def shot(page, name):
+    page.screenshot(path=str(SHOTS / f"{name}.png"))
+
+
+def db():
+    return pymysql.connect(host="127.0.0.1", port=3307, user="root", password="", database="ai_ops",
+                           charset="utf8mb4", autocommit=True)
+
+
+# --------------------------- 页面操作辅助 ---------------------------
+def login(page, username, password="123456"):
+    page.goto(BASE + "/login", timeout=20000)
+    page.wait_for_selector('input[placeholder="用户名"]', timeout=10000)
+    page.fill('input[placeholder="用户名"]', username)
+    page.fill('input[placeholder="密码"]', password)
+    page.click("button.submit-btn")
+    page.wait_for_url("**/dashboard", timeout=15000)
+    page.wait_for_selector(".stat-card", timeout=15000)
+
+
+def logout(page):
+    page.locator(".user-chip").hover()
+    page.wait_for_selector('.el-dropdown-menu__item:has-text("退出登录")', state="visible", timeout=5000)
+    page.locator('.el-dropdown-menu__item:has-text("退出登录")').click()
+    page.wait_for_url("**/login", timeout=10000)
+    page.wait_for_selector('input[placeholder="用户名"]', timeout=10000)
+
+
+def click_menu(page, title):
+    page.locator(".el-menu-item", has_text=title).click()
+    page.wait_for_timeout(800)
+
+
+def wait_rows(page, expected=None, min_count=1, timeout=20000):
+    page.wait_for_function(
+        """([n, m]) => {
+            const rows = [...document.querySelectorAll('.el-table__body-wrapper tbody tr.el-table__row')]
+                .filter(r => r.offsetParent !== null);
+            return n === null ? rows.length >= m : rows.length === n;
+        }""", arg=[expected, min_count], timeout=timeout)
+
+
+def visible_rows(page):
+    return page.locator(".el-table__body-wrapper tbody tr.el-table__row:visible")
+
+
+def expect_toast(page, text, timeout=12000):
+    page.wait_for_selector(f'.el-message:has-text("{text}")', timeout=timeout)
+
+
+def form_item(scope, label):
+    return scope.locator(".el-form-item").filter(
+        has=scope.page.locator("label.el-form-item__label", has_text=label)).first
+
+
+def fill_field(scope, label, text):
+    item = form_item(scope, label)
+    item.locator("input, textarea").first.fill(text)
+
+
+def pick_option(page, scope, label, text=None, index=0):
+    item = form_item(scope, label)
+    item.locator(".el-select").click()
+    dd = page.locator(".el-select-dropdown:visible").last
+    dd.wait_for(state="visible", timeout=5000)
+    opts = dd.locator(".el-select-dropdown__item")
+    if text:
+        opts.filter(has_text=text).first.click()
+    else:
+        opts.nth(index).click()
+    page.wait_for_timeout(200)
+
+
+def confirm_box(page):
+    box = page.locator(".el-message-box:visible").last
+    box.wait_for(state="visible", timeout=5000)
+    box.locator(".el-message-box__btns .el-button--primary").click()
+    box.wait_for(state="hidden", timeout=5000)
+
+
+def dialog(page):
+    d = page.locator(".el-dialog:visible").last
+    d.wait_for(state="visible", timeout=8000)
+    return d
+
+
+def wait_no_visible(page, selector, timeout=8000):
+    page.wait_for_function(
+        "(s) => [...document.querySelectorAll(s)].every(e => e.offsetParent === null)", arg=selector, timeout=timeout)
+
+
+def wait_drawer(page, timeout=8000):
+    d = page.locator(".el-drawer:visible").last
+    d.wait_for(state="visible", timeout=timeout)
+    return d
+
+
+def dialog_button(d, text):
+    d.locator(".el-dialog__footer button", has_text=text).first.click()
+
+
+# --------------------------- 主流程 ---------------------------
+def _api_delete_ui_docs():
+    """通过后端接口删除遗留的「UI测试」文档（同时清理向量），避免上次异常中断的残留影响本次结果。"""
+    try:
+        req = urllib.request.Request(API + "/auth/login", data=json.dumps({"username": "admin", "password": "123456"}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        token = json.loads(urllib.request.urlopen(req, timeout=10).read())["data"]["token"]
+        req = urllib.request.Request(API + "/knowledge/docs", headers={"Authorization": "Bearer " + token})
+        docs = json.loads(urllib.request.urlopen(req, timeout=10).read())["data"]
+        for d in docs:
+            if str(d.get("title", "")).startswith("UI测试"):
+                req = urllib.request.Request(API + f"/knowledge/docs/{d['id']}", headers={"Authorization": "Bearer " + token}, method="DELETE")
+                urllib.request.urlopen(req, timeout=30).read()
+                print("   预清理遗留文档:", d["id"], d["title"])
+    except Exception as e:
+        print("   预清理文档跳过:", e)
+
+
+def _api_rebuild_graph():
+    """清理/预清理后用管理员身份重建 Neo4j 图谱，避免测试工单/文档的故障类型残留在图谱里（应为 71 节点 / 202 关系）。"""
+    try:
+        req = urllib.request.Request(API + "/auth/login", data=json.dumps({"username": "admin", "password": "123456"}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        token = json.loads(urllib.request.urlopen(req, timeout=10).read())["data"]["token"]
+        req = urllib.request.Request(API + "/ai/graph/rebuild", data=b"{}", method="POST",
+                                     headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+        r = json.loads(urllib.request.urlopen(req, timeout=120).read())
+        d = r.get("data") or {}
+        print(f"   已重建知识图谱: {d.get('nodes')} 节点 / {d.get('relationships')} 关系 / {d.get('faults')} 故障")
+    except Exception as e:
+        print("   重建图谱跳过:", e)
+
+
+def preclean(cur):
+    cur.execute("SELECT id FROM work_order WHERE title LIKE 'UI测试%'")
+    for (oid,) in cur.fetchall():
+        cur.execute("DELETE FROM work_order_log WHERE order_id=%s", (oid,))
+        cur.execute("DELETE FROM work_order_part WHERE order_id=%s", (oid,))
+        cur.execute("DELETE FROM work_order WHERE id=%s", (oid,))
+    cur.execute("DELETE FROM device WHERE device_no='UI-DEV-01'")
+    cur.execute("DELETE FROM spare_part WHERE part_no='UI-SP-01'")
+    cur.execute("DELETE FROM sys_user_role WHERE user_id IN (SELECT id FROM sys_user WHERE username='ui_test_user')")
+    cur.execute("DELETE FROM sys_user WHERE username='ui_test_user'")
+    cur.execute("DELETE FROM ai_message WHERE conversation_id > 1")
+    cur.execute("DELETE FROM ai_conversation WHERE id > 1")
+    cur.execute("UPDATE spare_part SET stock=12 WHERE id=1")
+    _api_delete_ui_docs()
+    _api_rebuild_graph()
+
+
+def main():
+    conn = db()
+    cur = conn.cursor()
+    preclean(cur)
+    cur.execute("SELECT COALESCE(MAX(id),0) FROM work_order")
+    start_order = cur.fetchone()[0]
+    cur.execute("SELECT COALESCE(MAX(id),0) FROM ai_conversation")
+    start_conv = cur.fetchone()[0]
+    cur.execute("SELECT stock FROM spare_part WHERE id=1")
+    start_stock = cur.fetchone()[0]
+    conn.close()
+    handled_alert_no = None
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel="msedge", headless=True)
+        ctx = browser.new_context(viewport={"width": 1440, "height": 900}, locale="zh-CN")
+        page = ctx.new_page()
+        page.set_default_timeout(20000)
+
+        def on_response(resp):
+            if resp.status >= 400 and "/api/" not in resp.url or (resp.status >= 400 and "/api/" in resp.url):
+                if resp.status >= 400:
+                    BAD_RESP.append((resp.status, resp.url))
+
+        page.on("response", on_response)
+        page.on("pageerror", lambda e: PAGE_ERRORS.append(str(e)[:300]))
+        page.on("console", lambda m: PAGE_ERRORS.append("console: " + m.text[:200]) if m.type == "error" else None)
+
+        # ================= 1. 登录页与运维总览 =================
+        print("\n===== 1. 登录与运维总览 =====")
+        page.goto(BASE + "/login", timeout=20000)
+        page.wait_for_selector("button.submit-btn")
+        shot(page, "01_login")
+        check("U1 登录页标题正确", "智能设备运维管理系统" in page.title(), page.title())
+        login(page, "admin")
+        check("U2 管理员登录后进入运维总览", page.url.endswith("/dashboard"), page.url)
+        page.wait_for_function("() => { const c = document.querySelector('.stat-card'); return c && /\\d/.test(c.innerText); }", timeout=15000)
+        page.wait_for_function("() => { const p = document.querySelector('.ai-pill'); return p && p.innerText.includes('在线'); }", timeout=15000)
+        n_card = page.locator(".stat-card").count()
+        check("U3 看板 6 张指标卡渲染（含未处理预警）", n_card == 6, f"count={n_card}")
+        first_card = page.locator(".stat-card").first.inner_text().replace("\n", " ")
+        check("U4 设备总数=20 且显示状态明细", "20" in first_card and "正常 17" in first_card, first_card)
+        alert_card = page.locator(".stat-card").nth(2).inner_text().replace("\n", " ")
+        check("U4b 看板第 3 张卡为「未处理预警」且带严重/警告明细", "未处理预警" in alert_card and "严重" in alert_card and "警告" in alert_card, alert_card)
+        page.wait_for_function("document.querySelectorAll('canvas').length >= 4", timeout=15000)
+        check("U5 4 个 ECharts 图表渲染出 canvas", page.locator("canvas").count() >= 4, str(page.locator("canvas").count()))
+        check("U6 顶栏 AI 服务在线", "在线" in page.locator(".ai-pill").inner_text(), page.locator(".ai-pill").inner_text())
+        wait_rows(page, min_count=1, timeout=15000)
+        check("U7 看板最近工单有数据", visible_rows(page).count() > 0)
+        shot(page, "02_dashboard")
+
+        # ================= 2. 设备台账 =================
+        print("\n===== 2. 设备台账 =====")
+        click_menu(page, "设备台账")
+        page.wait_for_url("**/devices")
+        wait_rows(page, expected=10)
+        check("U8 设备列表第一页 10 行，共 20 条", "共 20 条" in page.locator(".el-pagination__total").inner_text())
+        page.fill('input[placeholder="搜索设备名称 / 编号 / 型号"]', "空压机")
+        page.locator("button", has_text="查询").first.click()
+        wait_rows(page, expected=3)
+        check("U9 搜索「空压机」命中 3 台", visible_rows(page).count() == 3)
+        shot(page, "03_devices_search")
+        visible_rows(page).first.locator("button", has_text="详情").click()
+        wait_drawer(page)
+        page.wait_for_timeout(800)
+        drawer_text = page.locator(".el-drawer:visible").inner_text()
+        check("U10 设备详情抽屉显示基本信息与运行参数", "最近运行参数" in drawer_text and "累计运行" in drawer_text, drawer_text[:80])
+        page.wait_for_function("() => document.querySelectorAll('.el-drawer .el-table__row').length > 0", timeout=10000)
+        check("U11 设备详情运行参数表有数据", page.locator(".el-drawer:visible .el-table__row").count() > 0)
+        shot(page, "04_device_detail")
+        page.locator(".el-drawer:visible .el-drawer__close-btn").click()
+        wait_no_visible(page, ".el-drawer")
+        visible_rows(page).first.locator("button", has_text="二维码").click()
+        dialog(page)
+        try:
+            page.wait_for_function("() => { const i = document.querySelector('.qr-img'); return i && i.complete && i.naturalWidth > 0 }", timeout=8000)
+            qr_ok = True
+        except Exception:
+            qr_ok = False
+        check("U12 设备二维码图片加载成功", qr_ok)
+        shot(page, "05_device_qr")
+        page.locator(".el-dialog:visible .el-dialog__headerbtn").click()
+        wait_no_visible(page, ".el-dialog")
+        # 新增设备
+        page.locator("button", has_text="+ 新增设备").click()
+        d = dialog(page)
+        fill_field(d, "设备编号", "UI-DEV-01")
+        fill_field(d, "设备名称", "UI测试空压机")
+        pick_option(page, d, "设备类别", index=0)
+        fill_field(d, "型号", "UI-T")
+        fill_field(d, "位置", "测试区")
+        dialog_button(d, "保存")
+        expect_toast(page, "设备已新增")
+        page.fill('input[placeholder="搜索设备名称 / 编号 / 型号"]', "UI-DEV-01")
+        page.locator("button", has_text="查询").first.click()
+        wait_rows(page, expected=1)
+        check("U13 新增设备成功并可按编号查到", "UI测试空压机" in visible_rows(page).first.inner_text())
+        # 编辑设备
+        visible_rows(page).first.locator("button", has_text="编辑").click()
+        d = dialog(page)
+        fill_field(d, "位置", "测试区B")
+        dialog_button(d, "保存")
+        expect_toast(page, "设备已更新")
+        page.wait_for_timeout(800)
+        check("U14 编辑设备后列表显示新位置", "测试区B" in visible_rows(page).first.inner_text())
+        # 删除设备
+        visible_rows(page).first.locator("button", has_text="删除").click()
+        confirm_box(page)
+        expect_toast(page, "已删除")
+        wait_rows(page, expected=0, timeout=10000)
+        check("U15 删除测试设备成功（列表为空）", visible_rows(page).count() == 0)
+
+        # ================= 3. 工单全流程（跨角色） =================
+        print("\n===== 3. 工单全流程 =====")
+        click_menu(page, "工单管理")
+        page.wait_for_url("**/work-orders")
+        wait_rows(page, expected=10)
+        page.locator("button", has_text="+ 上报故障").click()
+        d = dialog(page)
+        pick_option(page, d, "故障设备", text="1号空压机")
+        fill_field(d, "故障标题", "UI测试-1号空压机排气温度高")
+        fill_field(d, "故障描述", "排气温度达到 108℃ 触发高温报警，请排查冷却系统与温控阀。")
+        dialog_button(d, "提交工单")
+        expect_toast(page, "工单已提交")
+        page.wait_for_timeout(800)
+        page.fill('input[placeholder="搜索工单号 / 标题 / 故障现象"]', "UI测试")
+        page.locator("button", has_text="查询").first.click()
+        wait_rows(page, expected=1)
+        check("U16 操作工/管理员通过页面表单上报故障成功", "UI测试-1号空压机排气温度高" in visible_rows(page).first.inner_text())
+        visible_rows(page).first.locator("button", has_text="查看").click()
+        page.wait_for_url("**/work-orders/*")
+        order_id = int(page.url.rstrip("/").split("/")[-1])
+        page.wait_for_selector(".wo-title")
+        page.wait_for_timeout(800)
+        check("U17 工单详情页展示标题与状态「待派单」", "待派单" in page.locator(".wo-title").inner_text(), page.locator(".wo-title").inner_text())
+        check("U18 待派单状态管理员可见「派单」「取消工单」按钮",
+              page.locator("button", has_text="派单").count() >= 1 and page.locator("button", has_text="取消工单").count() >= 1)
+        check("U19 待派单状态不显示接单/完成维修/验收归档", page.locator("button", has_text="接单").count() == 0 and page.locator("button", has_text="验收归档").count() == 0)
+        shot(page, "06_order_created")
+        # 派单
+        page.locator(".head-actions button", has_text="派单").click()
+        d = dialog(page)
+        pick_option(page, d, "维修工程师", text="赵敏")
+        dialog_button(d, "确认派单")
+        expect_toast(page, "派单成功")
+        page.wait_for_timeout(1200)
+        check("U20 派单后状态变为待接单，负责人为赵敏",
+              "待接单" in page.locator(".wo-title").inner_text() and "赵敏" in page.locator(".el-descriptions").first.inner_text(),
+              page.locator(".wo-title").inner_text())
+        check("U21 待接单状态不再显示派单按钮", page.locator(".head-actions button", has_text="派单").count() == 0)
+        logout(page)
+
+        # 工程师2（赵敏）接单并完成维修
+        login(page, "engineer2")
+        page.goto(f"{BASE}/work-orders/{order_id}", timeout=20000)
+        page.wait_for_selector(".wo-title")
+        page.wait_for_timeout(800)
+        check("U22 工程师(赵敏)打开待接单工单可见「接单」按钮", page.locator(".head-actions button", has_text="接单").count() == 1)
+        check("U23 工程师看不到派单/归档按钮", page.locator(".head-actions button", has_text="派单").count() == 0 and page.locator(".head-actions button", has_text="验收归档").count() == 0)
+        page.locator(".head-actions button", has_text="接单").click()
+        confirm_box(page)
+        expect_toast(page, "接单成功")
+        page.wait_for_timeout(1200)
+        check("U24 接单后状态为维修中，显示「完成维修」且不显示「取消工单」",
+              "维修中" in page.locator(".wo-title").inner_text() and page.locator(".head-actions button", has_text="完成维修").count() == 1
+              and page.locator(".head-actions button", has_text="取消工单").count() == 0,
+              page.locator(".head-actions").inner_text().replace("\n", " "))
+        shot(page, "07_order_repairing")
+        page.locator(".head-actions button", has_text="完成维修").click()
+        d = dialog(page)
+        d.locator("textarea").first.fill("清洗冷却器翅片并更换温控阀密封件，重启后排气温度回落至 92℃。")
+        dialog_button(d, "提交维修结果")
+        expect_toast(page, "维修结果已提交")
+        page.wait_for_timeout(1200)
+        check("U25 提交维修结果后状态为待验收", "待验收" in page.locator(".wo-title").inner_text(), page.locator(".wo-title").inner_text())
+        logout(page)
+
+        # 调度员归档
+        login(page, "dispatcher")
+        page.goto(f"{BASE}/work-orders/{order_id}", timeout=20000)
+        page.wait_for_selector(".wo-title")
+        page.wait_for_timeout(800)
+        check("U26 调度员在待验收工单可见「验收归档」按钮", page.locator(".head-actions button", has_text="验收归档").count() == 1)
+        shot(page, "08_order_wait_accept")
+        page.locator(".head-actions button", has_text="验收归档").click()
+        confirm_box(page)
+        expect_toast(page, "工单已归档")
+        page.wait_for_timeout(1200)
+        title_txt = page.locator(".wo-title").inner_text()
+        tl = page.locator(".el-timeline").inner_text()
+        check("U27 归档后状态为已归档，处理记录依次为 上报故障→派单→接单→维修完成→归档",
+              "已归档" in title_txt and all(k in tl for k in ["上报故障", "派单", "接单", "维修完成", "归档"]),
+              title_txt.replace("\n", " ") + " | " + tl.replace("\n", " ")[:200])
+        shot(page, "09_order_archived")
+        logout(page)
+
+        # ================= 4. AI 智能诊断（大模型） =================
+        print("\n===== 4. AI 智能诊断 =====")
+        login(page, "admin")
+        click_menu(page, "AI 智能诊断")
+        page.wait_for_url("**/ai")
+        page.wait_for_selector(".chat-status", timeout=10000)
+        page.wait_for_timeout(1500)
+        status_txt = page.locator(".chat-status").inner_text()
+        check("U28 AI 页面显示在线、向量库 milvus-lite 与 Neo4j 图谱节点数", "AI 在线" in status_txt and "milvus-lite" in status_txt and "图谱：Neo4j" in status_txt, status_txt.replace("\n", " "))
+        # 选择关联设备 1号空压机
+        page.locator(".input-top .el-select").click()
+        dd = page.locator(".el-select-dropdown:visible").last
+        dd.wait_for(state="visible", timeout=5000)
+        dd.locator(".el-select-dropdown__item", has_text="1号空压机").first.click()
+        page.fill(".input-row textarea", "1号空压机排气温度高是什么原因？")
+        conv_before = page.locator(".conv-item").count()
+        t0 = time.time()
+        page.locator(".input-row button", has_text="发送").click()
+        page.wait_for_selector(".msg.assistant .msg-text", timeout=240000)
+        elapsed = round(time.time() - t0, 1)
+        page.wait_for_timeout(800)
+        ans = page.locator(".msg.assistant .msg-text").last.inner_text()
+        check("U29 大模型生成诊断回答成功返回", len(ans) > 80 and ("原因" in ans), f"len={len(ans)} elapsed={elapsed}s")
+        check("U30 回答包含引用来源列表", page.locator(".msg.assistant .cites .cite").count() >= 1, str(page.locator(".msg.assistant .cites .cite").count()))
+        gchips = page.locator(".msg.assistant .graph-facts .graph-chip").count()
+        check("U30b 回答下方展示「知识图谱关联（Neo4j）」事实标签", gchips >= 1 and "知识图谱关联" in page.locator(".msg.assistant .graph-facts").last.inner_text(), f"chips={gchips}")
+        meta_txt = page.locator(".msg.assistant .msg-meta").last.inner_text()
+        check("U31 回答附带路由与耗时元信息", "路由" in meta_txt and "耗时" in meta_txt, meta_txt.replace("\n", " ")[:120])
+        check("U32 会话记录新增一条会话", page.locator(".conv-item").count() == conv_before + 1, f"{conv_before} -> {page.locator('.conv-item').count()}")
+        shot(page, "10_ai_answer")
+        print(f"     [AI] 回答耗时 {elapsed}s，长度 {len(ans)} 字")
+        # 新对话 + 打开会话 + 删除会话
+        page.locator("button", has_text="新对话").click()
+        page.wait_for_timeout(500)
+        check("U33 新对话后回到空状态", page.locator(".empty-chat").count() == 1)
+        page.locator(".conv-item").first.click()
+        page.wait_for_selector(".msg.assistant .msg-text", timeout=10000)
+        check("U34 点击会话记录可加载历史消息", page.locator(".msg").count() >= 2)
+        page.locator(".conv-item").first.locator(".conv-del").click()
+        confirm_box(page)
+        page.wait_for_timeout(1200)
+        check("U35 删除会话成功", page.locator(".conv-item").count() == conv_before, f"count={page.locator('.conv-item').count()} before={conv_before}")
+
+        # ================= 5. 知识库管理 =================
+        print("\n===== 5. 知识库管理 =====")
+        click_menu(page, "知识库管理")
+        page.wait_for_url("**/knowledge")
+        wait_rows(page, expected=8)
+        check("U36 知识库列表 8 篇文档", visible_rows(page).count() == 8)
+        page.fill('.test-panel textarea', "空压机排气温度高 冷却器 积灰")
+        page.locator(".test-panel button", has_text="检索").click()
+        page.wait_for_selector(".hit", timeout=15000)
+        page.wait_for_timeout(500)
+        check("U37 混合检索测试返回 5 条命中并显示三项得分", page.locator(".hit").count() == 5 and "混合" in page.locator(".hit").first.inner_text() and "余弦" in page.locator(".hit").first.inner_text())
+        shot(page, "11_knowledge_search")
+        visible_rows(page).first.locator("button", has_text="查看").click()
+        wait_drawer(page)
+        page.wait_for_timeout(800)
+        check("U38 文档查看抽屉显示原文与切片列表", "切片列表" in page.locator(".el-drawer:visible").inner_text() and page.locator(".el-drawer:visible .chunk-item").count() > 0)
+        page.locator(".el-drawer:visible .el-drawer__close-btn").click()
+        wait_no_visible(page, ".el-drawer")
+        page.locator("button", has_text="+ 新增文档").click()
+        d = dialog(page)
+        fill_field(d, "文档标题", "UI测试-设备巡检补充手册")
+        fill_field(d, "文件名", "ui_test.md")
+        long_text = "## 巡检补充要求\n\n设备巡检时应重点检查空压机冷却器翅片积灰情况，排气温度超过 100℃ 应检查温控阀与油冷却器。\n\n" * 4
+        fill_field(d, "文档正文", long_text)
+        dialog_button(d, "保存并入知识库")
+        expect_toast(page, "文档已入库并完成向量化", timeout=30000)
+        page.wait_for_timeout(1000)
+        page.fill('input[placeholder="搜索文档标题 / 来源类型"]', "UI测试")
+        page.locator(".panel button", has_text="查询").first.click()
+        wait_rows(page, expected=1)
+        check("U39 新增文档入库后自动切片并显示已索引", "已索引" in visible_rows(page).first.inner_text() and "UI测试-设备巡检补充手册" in visible_rows(page).first.inner_text())
+        visible_rows(page).first.locator("button", has_text="编辑").click()
+        d = dialog(page)
+        fill_field(d, "文档标题", "UI测试-设备巡检补充手册(修订)")
+        dialog_button(d, "保存并入知识库")
+        expect_toast(page, "文档已更新并重新向量化", timeout=30000)
+        page.wait_for_function("() => [...document.querySelectorAll('.el-table__body-wrapper tbody tr.el-table__row')].some(r => r.offsetParent !== null && r.innerText.includes('修订'))", timeout=10000)
+        check("U40 编辑文档后标题更新", "UI测试-设备巡检补充手册(修订)" in visible_rows(page).first.inner_text())
+        visible_rows(page).first.locator("button", has_text="删除").click()
+        confirm_box(page)
+        expect_toast(page, "已删除")
+        wait_rows(page, expected=0, timeout=10000)
+        check("U41 删除测试文档成功", visible_rows(page).count() == 0)
+
+        # ================= 6. 备件管理 =================
+        print("\n===== 6. 备件管理 =====")
+        click_menu(page, "备件管理")
+        page.wait_for_url("**/spare-parts")
+        wait_rows(page, expected=12)
+        check("U42 备件列表 12 条", visible_rows(page).count() == 12)
+        page.locator(".toolbar .el-checkbox", has_text="仅看低库存").click()
+        wait_rows(page, expected=1)
+        check("U43 仅看低库存筛选只剩 1 条且带低库存标签", "低库存" in visible_rows(page).first.inner_text())
+        page.locator(".toolbar .el-checkbox", has_text="仅看低库存").click()
+        wait_rows(page, expected=12)
+        page.locator("button", has_text="+ 新增备件").click()
+        d = dialog(page)
+        fill_field(d, "备件编号", "UI-SP-01")
+        fill_field(d, "备件名称", "UI测试密封圈")
+        fill_field(d, "库位", "测试库位")
+        fill_field(d, "当前库存", "5")
+        dialog_button(d, "保存")
+        expect_toast(page, "备件已新增")
+        page.wait_for_timeout(800)
+        page.fill('input[placeholder="搜索备件名称 / 编号 / 型号"]', "UI-SP-01")
+        page.locator(".toolbar button", has_text="查询").click()
+        wait_rows(page, expected=1)
+        check("U44 新增备件成功", "UI测试密封圈" in visible_rows(page).first.inner_text())
+        visible_rows(page).first.locator("button", has_text="编辑").click()
+        d = dialog(page)
+        fill_field(d, "当前库存", "1")
+        dialog_button(d, "保存")
+        expect_toast(page, "备件已更新")
+        page.wait_for_function("() => [...document.querySelectorAll('.el-table__body-wrapper tbody tr.el-table__row')].some(r => r.offsetParent !== null && r.innerText.includes('低库存'))", timeout=10000)
+        check("U45 修改库存为 1 后显示低库存", "低库存" in visible_rows(page).first.inner_text())
+        visible_rows(page).first.locator("button", has_text="删除").click()
+        confirm_box(page)
+        expect_toast(page, "已删除")
+        wait_rows(page, expected=0, timeout=10000)
+        check("U46 删除测试备件成功", visible_rows(page).count() == 0)
+
+        # ================= 7. 用户管理 =================
+        print("\n===== 7. 用户管理 =====")
+        click_menu(page, "用户管理")
+        page.wait_for_url("**/users")
+        wait_rows(page, expected=6)
+        check("U47 用户列表 6 个账号", visible_rows(page).count() == 6)
+        page.locator("button", has_text="+ 新增用户").click()
+        d = dialog(page)
+        fill_field(d, "用户名", "ui_test_user")
+        fill_field(d, "姓名", "UI测试员")
+        fill_field(d, "密码", "abc12345")
+        fill_field(d, "工号", "UI001")
+        fill_field(d, "手机号", "13800000000")
+        cb = d.locator(".el-checkbox", has_text="操作工")
+        if "is-checked" not in (cb.get_attribute("class") or ""):
+            cb.click()
+        dialog_button(d, "保存")
+        expect_toast(page, "用户已新增")
+        page.wait_for_timeout(800)
+        page.fill('input[placeholder="搜索姓名 / 用户名 / 工号"]', "ui_test_user")
+        page.locator(".toolbar button", has_text="查询").click()
+        wait_rows(page, expected=1)
+        row_txt = visible_rows(page).first.inner_text()
+        check("U48 新增用户成功且角色为操作工、状态启用", "UI测试员" in row_txt and "操作工" in row_txt and "启用" in row_txt, row_txt.replace("\n", " ")[:120])
+        visible_rows(page).first.locator("button", has_text="编辑").click()
+        d = dialog(page)
+        fill_field(d, "姓名", "UI测试员2")
+        dialog_button(d, "保存")
+        expect_toast(page, "用户已更新")
+        page.wait_for_timeout(800)
+        check("U49 编辑用户姓名成功", "UI测试员2" in visible_rows(page).first.inner_text())
+        visible_rows(page).first.locator("button", has_text="删除").click()
+        confirm_box(page)
+        expect_toast(page, "已删除")
+        page.wait_for_timeout(800)
+        check("U50 删除测试用户成功", visible_rows(page).count() == 0)
+        # 清空搜索后检查 admin 行的删除按钮禁用
+        page.fill('input[placeholder="搜索姓名 / 用户名 / 工号"]', "admin")
+        page.locator(".toolbar button", has_text="查询").click()
+        page.wait_for_timeout(800)
+        disabled = page.evaluate("""() => {
+            const rows = [...document.querySelectorAll('.el-table__body-wrapper tbody tr.el-table__row')].filter(r => r.offsetParent !== null);
+            const admin = rows.find(r => r.innerText.includes('admin'));
+            if (!admin) return null;
+            const btn = [...admin.querySelectorAll('button')].find(b => b.innerText.trim() === '删除');
+            return btn ? btn.disabled : null;
+        }""")
+        check("U51 admin 账号的删除按钮为禁用状态", disabled is True, str(disabled))
+        logout(page)
+
+        # ================= 8. 角色菜单与路由守卫 =================
+        print("\n===== 8. 角色菜单与路由守卫 =====")
+        login(page, "operator")
+        menus = [x.strip() for x in page.locator(".el-menu-item").all_inner_texts()]
+        check("U52 操作工菜单 7 项且不含「用户管理」「绩效统计」", "用户管理" not in menus and "绩效统计" not in menus and len(menus) == 7, str(menus))
+        page.goto(BASE + "/users", timeout=20000)
+        page.wait_for_timeout(1200)
+        check("U53 操作工直接访问 /users 被重定向到运维总览", page.url.endswith("/dashboard"), page.url)
+        page.goto(BASE + "/stats", timeout=20000)
+        page.wait_for_timeout(1200)
+        check("U53b 操作工直接访问 /stats 绩效统计被重定向到运维总览", page.url.endswith("/dashboard"), page.url)
+        page.goto(BASE + "/alerts", timeout=20000)
+        wait_rows(page, min_count=1)
+        check("U53c 操作工可打开预警中心但不显示「立即评估」按钮", page.locator("button", has_text="立即评估").count() == 0 and visible_rows(page).count() >= 1)
+        page.goto(BASE + "/devices", timeout=20000)
+        wait_rows(page, expected=10)
+        check("U54 操作工设备台账不显示新增/编辑/删除按钮",
+              page.locator("button", has_text="新增设备").count() == 0 and page.locator("button", has_text="编辑").count() == 0)
+        click_menu(page, "知识库管理")
+        wait_rows(page, expected=8)
+        check("U55 操作工知识库不显示新增文档/重建索引按钮",
+              page.locator("button", has_text="新增文档").count() == 0 and page.locator("button", has_text="重建向量索引").count() == 0)
+        click_menu(page, "工单管理")
+        wait_rows(page, expected=10)
+        check("U56 操作工可以打开上报故障表单", page.locator("button", has_text="+ 上报故障").count() == 1)
+        shot(page, "12_operator_orders")
+        logout(page)
+
+        login(page, "engineer")
+        click_menu(page, "工单管理")
+        wait_rows(page, expected=10)
+        check("U57 工程师工单列表出现「范围」筛选", page.locator(".toolbar .el-select").count() >= 3)
+        page.goto(BASE + "/users", timeout=20000)
+        page.wait_for_timeout(1200)
+        check("U58 工程师直接访问 /users 被重定向", page.url.endswith("/dashboard"), page.url)
+        page.goto(BASE + "/stats", timeout=20000)
+        page.wait_for_timeout(1200)
+        check("U58b 工程师直接访问 /stats 被重定向", page.url.endswith("/dashboard"), page.url)
+        click_menu(page, "预警中心")
+        page.wait_for_url("**/alerts")
+        wait_rows(page, min_count=1)
+        check("U58c 工程师可查看预警列表但不能手动评估 / 编辑规则",
+              visible_rows(page).count() >= 1 and page.locator("button", has_text="立即评估").count() == 0 and page.locator("button", has_text="编辑阈值").count() == 0)
+        logout(page)
+
+        # ================= 9. 预警中心与绩效统计（管理员） =================
+        print("\n===== 9. 预警中心与绩效统计 =====")
+        login(page, "admin")
+        click_menu(page, "预警中心")
+        page.wait_for_url("**/alerts")
+
+        def arows():
+            return page.locator(".panel").first.locator(".el-table__body-wrapper tbody tr.el-table__row:visible")
+
+        def wait_arows(n, timeout=15000):
+            page.wait_for_function(
+                """(n) => {
+                    const p = document.querySelector('.panel');
+                    if (!p) return false;
+                    const rows = [...p.querySelectorAll('.el-table__body-wrapper tbody tr.el-table__row')].filter(r => r.offsetParent !== null);
+                    return rows.length === n;
+                }""", arg=n, timeout=timeout)
+
+        wait_arows(10)
+        check("U60 预警中心 5 张统计卡渲染", page.locator(".stat-card").count() == 5, str(page.locator(".stat-card").count()))
+        page.wait_for_function("() => { const c = document.querySelector('.stat-card'); return c && /\\d/.test(c.innerText); }", timeout=10000)
+        open_before = int(re.search(r"(\d+)", page.locator(".stat-card").first.inner_text()).group(1))
+        check("U61 预警记录列表有数据（每页 10 行）且未处理数 > 0", arows().count() == 10 and open_before > 0, f"rows={arows().count()} open={open_before}")
+        shot(page, "13_alerts")
+        # 关键字搜索「3号空压机」
+        kw_input = 'input[placeholder="搜索预警编号 / 设备 / 规则 / 内容"]'
+        page.fill(kw_input, "3号空压机")
+        page.locator(".panel").first.locator(".toolbar button", has_text="查询").click()
+        wait_arows(3)
+        kw_rows = arows()
+        check("U62 关键字搜索「3号空压机」命中 3 条且均为该设备", kw_rows.count() == 3 and all("3号空压机" in kw_rows.nth(i).inner_text() for i in range(3)), f"rows={kw_rows.count()}")
+        page.fill(kw_input, "")
+        page.locator(".panel").first.locator(".toolbar button", has_text="查询").click()
+        wait_arows(10)
+        # 规则表 15 条
+        rules_rows = page.locator(".panel").nth(1).locator(".el-table__body-wrapper tbody tr.el-table__row").count()
+        check("U63 预警规则表渲染 15 条规则", rules_rows == 15, f"rules={rules_rows}")
+        # 立即评估
+        page.locator("button", has_text="立即评估").click()
+        expect_toast(page, "评估完成", timeout=15000)
+        page.wait_for_timeout(800)
+        open_after_eval = int(re.search(r"(\d+)", page.locator(".stat-card").first.inner_text()).group(1))
+        check("U64 点击「立即评估」弹出评估结果提示且未处理数保持不变（幂等）", open_after_eval == open_before, f"{open_before} -> {open_after_eval}")
+        # 处理第一条预警（ElMessageBox.prompt）
+        first = arows().first
+        handled_alert_no = first.locator("td").first.inner_text().strip()
+        first.locator("button", has_text="处理").first.click()
+        box = page.locator(".el-message-box:visible").last
+        box.wait_for(state="visible", timeout=5000)
+        box.locator("input").fill("E2E 测试：已现场核查")
+        box.locator("button", has_text="确认处理").click()
+        expect_toast(page, "已处理该预警", timeout=10000)
+        page.wait_for_function("(n) => { const c = document.querySelector('.stat-card'); return c && parseInt(c.innerText.match(/\\d+/)[0]) === n; }", arg=open_before - 1, timeout=10000)
+        wait_arows(10)
+        handled_row_txt = arows().first.inner_text()
+        check("U65 处理预警后未处理数减 1，列表显示处理人与已处理状态", int(re.search(r"(\d+)", page.locator(".stat-card").first.inner_text()).group(1)) == open_before - 1
+              and ("管理员" in handled_row_txt or "已处理" in handled_row_txt), handled_row_txt.replace("\n", " ")[:120])
+        shot(page, "13b_alert_handled")
+        # 绩效统计
+        click_menu(page, "绩效统计")
+        page.wait_for_url("**/stats")
+        page.wait_for_function("document.querySelectorAll('.stat-card').length === 6", timeout=15000)
+        page.wait_for_function("document.querySelectorAll('canvas').length >= 3", timeout=15000)
+        page.wait_for_timeout(1200)
+        check("U66 绩效统计 6 张指标卡与 3 个 ECharts 图表渲染", page.locator(".stat-card").count() == 6 and page.locator("canvas").count() >= 3,
+              f"cards={page.locator('.stat-card').count()} canvas={page.locator('canvas').count()}")
+        stats_rows = visible_rows(page)
+        stats_all = " ".join(stats_rows.nth(i).inner_text() for i in range(stats_rows.count()))
+        head_txt = page.locator(".el-table__header-wrapper").last.inner_text() if page.locator(".el-table__header-wrapper").count() else ""
+        check("U67 工程师绩效明细 2 行（王强/赵敏）且表头含完成率与 8h 内完成率",
+              stats_rows.count() == 2 and "王强" in stats_all and "赵敏" in stats_all
+              and "84.6" in stats_all and "完成率" in head_txt and "8h 内完成率" in head_txt,
+              f"rows={stats_rows.count()} head={head_txt.replace(chr(10), ' ')[:120]} txt={stats_all.replace(chr(10), ' ')[:120]}")
+        shot(page, "14_stats")
+        logout(page)
+
+        # 记录未处理的控制台错误/坏响应
+        real_bad = [x for x in BAD_RESP if "favicon" not in x[1]]
+        print("\nBad responses:", real_bad[:10])
+        print("Page/console errors:", PAGE_ERRORS[:10])
+        check("U59 全流程无未预期的 4xx/5xx 接口响应", len(real_bad) == 0, str(real_bad[:5]))
+        browser.close()
+
+    # ================= 清理测试数据 =================
+    print("\n===== 清理测试数据 =====")
+    conn = db()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM work_order_log WHERE order_id > %s", (start_order,))
+    cur.execute("DELETE FROM work_order_part WHERE order_id > %s", (start_order,))
+    cur.execute("DELETE FROM work_order WHERE id > %s", (start_order,))
+    cur.execute("DELETE FROM device WHERE device_no = 'UI-DEV-01'")
+    cur.execute("DELETE FROM spare_part WHERE part_no = 'UI-SP-01'")
+    cur.execute("SELECT id FROM knowledge_doc WHERE title LIKE 'UI测试%%'")
+    docs = [r[0] for r in cur.fetchall()]
+    for did in docs:
+        try:
+            req = urllib.request.Request(API + f"/knowledge/docs/{did}", method="DELETE")
+            cur.execute("DELETE FROM knowledge_chunk WHERE doc_id=%s", (did,))
+            cur.execute("DELETE FROM knowledge_doc WHERE id=%s", (did,))
+        except Exception as e:
+            print("清理文档失败", did, e)
+    cur.execute("DELETE FROM sys_user_role WHERE user_id IN (SELECT id FROM sys_user WHERE username='ui_test_user')")
+    cur.execute("DELETE FROM sys_user WHERE username='ui_test_user'")
+    cur.execute("DELETE FROM ai_message WHERE conversation_id > %s", (start_conv,))
+    cur.execute("DELETE FROM ai_conversation WHERE id > %s", (start_conv,))
+    cur.execute("UPDATE spare_part SET stock=%s WHERE id=1", (start_stock,))
+    if handled_alert_no:
+        cur.execute("UPDATE alert_record SET status='未处理', handled_by=NULL, handler_name=NULL, handled_at=NULL, handle_note=NULL WHERE alert_no=%s", (handled_alert_no,))
+        print("   已恢复 E2E 处理的预警:", handled_alert_no)
+    cur.execute("SELECT COUNT(*) FROM work_order"); print("   工单总数:", cur.fetchone()[0])
+    cur.execute("SELECT COUNT(*) FROM device"); print("   设备总数:", cur.fetchone()[0])
+    cur.execute("SELECT COUNT(*) FROM knowledge_doc"); print("   文档总数:", cur.fetchone()[0])
+    cur.execute("SELECT COUNT(*) FROM spare_part"); print("   备件总数:", cur.fetchone()[0])
+    cur.execute("SELECT COUNT(*) FROM sys_user"); print("   用户总数:", cur.fetchone()[0])
+    conn.close()
+    _api_rebuild_graph()
+
+    print("\n===== 汇总 =====")
+    fails = [r for r in RESULTS if not r[0]]
+    print(f"共 {len(RESULTS)} 项，通过 {len(RESULTS) - len(fails)}，失败 {len(fails)}")
+    for _, name, detail in fails:
+        print("  FAIL:", name, "--", detail)
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
