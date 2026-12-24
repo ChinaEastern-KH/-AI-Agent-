@@ -117,7 +117,12 @@ def reindex_all() -> Dict[str, Any]:
     return out
 
 
-def search_chunks(query: str, top_k: int = 5, boost_titles: set = None) -> List[Dict[str, Any]]:
+def search_chunks(query: str, top_k: int = 5, boost_titles: set = None, mode: str = "hybrid") -> List[Dict[str, Any]]:
+    """混合检索（支持三种打分模式，便于消融评测）：
+    - vector：仅按向量余弦相似度排序；
+    - hybrid：0.75×余弦 + 0.25×关键词 bigram 重叠；
+    - hybrid_graph：hybrid + 图谱关联文档 +0.06 加权（需传 boost_titles）。
+    """
     embedder = get_embedder()
     store = get_vector_store()
     if store.count() == 0:
@@ -130,11 +135,14 @@ def search_chunks(query: str, top_k: int = 5, boost_titles: set = None) -> List[
         overlap = len(qb & cb) / max(1, len(qb))
         cos = float(c.get("score", 0.0))
         c["keyword_overlap"] = round(overlap, 4)
-        score = 0.75 * cos + 0.25 * overlap
-        # 知识图谱增强：被 Neo4j 图谱关联到的文档切片获得小权重加权
-        if boost_titles and c.get("title") in boost_titles:
-            c["graph_boost"] = 0.06
-            score += 0.06
+        if mode == "vector":
+            score = cos
+        else:
+            score = 0.75 * cos + 0.25 * overlap
+            # 知识图谱增强：被 Neo4j 图谱关联到的文档切片获得小权重加权
+            if mode == "hybrid_graph" and boost_titles and c.get("title") in boost_titles:
+                c["graph_boost"] = 0.06
+                score += 0.06
         c["hybrid_score"] = round(score, 4)
     candidates.sort(key=lambda x: x["hybrid_score"], reverse=True)
     return candidates[:top_k]

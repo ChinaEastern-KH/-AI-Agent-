@@ -183,6 +183,26 @@ def preclean(cur):
     cur.execute("UPDATE spare_part SET stock=12 WHERE id=1")
     _api_delete_ui_docs()
     _api_rebuild_graph()
+    _redis_del("dashboard:summary:v1")   # 上一轮 full_test 的清理是 SQL 直删，看板缓存可能残留 30s 内的旧设备数
+
+
+def _redis_del(key, host="127.0.0.1", port=6379, db=5):
+    """用原生 RESP 协议删一个 Redis 键（不依赖 redis-py）。后端 Redis 配置：database=5。"""
+    try:
+        import socket
+        with socket.create_connection((host, port), timeout=3) as s:
+            def cmd(*parts):
+                buf = f"*{len(parts)}\r\n".encode()
+                for p in parts:
+                    b = str(p).encode("utf-8")
+                    buf += f"${len(b)}\r\n".encode() + b + b"\r\n"
+                s.sendall(buf)
+                return s.recv(256)
+            cmd("SELECT", db)
+            cmd("DEL", key)
+        print(f"   已清除 Redis 缓存键 {key} (db{db})")
+    except Exception as e:
+        print("   清除 Redis 缓存键跳过:", e)
 
 
 def main():

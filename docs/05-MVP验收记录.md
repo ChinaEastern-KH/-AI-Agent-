@@ -60,8 +60,8 @@
 1. **管理后台页面人工点击回放** → **已于第 8.3 节完成**：Playwright + Edge 无头真实点击 9 个页面 59 项全部通过。
 2. **微信小程序在微信开发者工具中的实际渲染与交互**：代码通过 JS/JSON 静态检查和四件套完整性检查，但本机未启动微信开发者工具运行；`wx.scanCode` 扫码依赖真机或模拟器相机。真机预览还需将 `127.0.0.1` 改为局域网 IP 并放行防火墙。**（仍未验证：本机经注册表/开始菜单/目录排查仅有微信与企业微信，无微信开发者工具）**
 3. **真实 Milvus 实例** → **已于第 8.1 节完成**：本机无 Docker，改用官方 Milvus Lite 嵌入式引擎实测通过；未连独立部署的 Milvus 服务/集群。
-4. **LLM 生成模式** → **已于第 8.2 节完成**：本地 llama.cpp `llama-server` + qwen2.5-3b-instruct（OpenAI 兼容接口）经 LangChain ChatOpenAI 实测通过，对比数据见 `docs\06`；云端大模型（DeepSeek 等）无 Key 未实测。
-5. **Neo4j 知识图谱、预警、绩效、压测、大模型线上报告** → **前四项已于第 9 节补齐并实测**（图谱/预警/绩效已有全量测试与浏览器 E2E，压测见 `docs\07`）；仅「云端大模型线上报告」仍未做（无 API Key）。
+4. **LLM 生成模式** → **已于第 8.2 节完成**：本地 llama.cpp `llama-server` + qwen2.5-3b-instruct（OpenAI 兼容接口）经 LangChain ChatOpenAI 实测通过，对比数据见 `docs\06`；云端大模型 DeepSeek `deepseek-chat` 也已在当晚补测通过（20 题评测见 `docs\08`、`docs\06` §6）。
+5. **Neo4j 知识图谱、预警、绩效、压测、大模型线上报告** → **全部已于当晚补齐并实测**（图谱/预警/绩效已有全量测试与浏览器 E2E，压测见 `docs\07`，云端大模型线上报告见 `docs\08`）。
 
 ## 6. 修复过的问题记录
 
@@ -133,7 +133,7 @@
 | --- | --- |
 | 选型过程 | 本机无 NVIDIA 驱动（`torch.cuda.is_available()=False`）无 Ollama 无 Docker；最终从 ModelScope 下载 GGUF 模型（`qwen2.5-3b-instruct-q4_k_m.gguf`，2,104,932,768 字节，12MB/s）并从 llama.cpp 官方 release 取 Windows CPU 版 `llama-server.exe`（b13661）放到 `.runtime\llm\` |
 | 启动参数 | `llama-server.exe -m …qwen2.5-3b-instruct-q4_k_m.gguf --host 127.0.0.1 --port 11434 -c 4096 -t 8 --no-warmup`；`/health` → `{"status":"ok"}`。实测线程数须 `-t 8`（`-t 20` 反而只有 0.4 tok/s） |
-| 配置 | `ai-service\.env`：`LLM_API_KEY=sk-local-llama`、`LLM_BASE_URL=http://127.0.0.1:11434/v1`、`LLM_MODEL=qwen2.5-3b-instruct`、`LLM_TEMPERATURE=0.2`、`LLM_TIMEOUT=180`、`LLM_MAX_TOKENS=900`。切 DeepSeek 仅改 API_KEY / BASE_URL / MODEL 三项 |
+| 配置 | 本地配置（备份 `ai-service\.env.bak_llama`）：`LLM_API_KEY=sk-local-llama`、`LLM_BASE_URL=http://127.0.0.1:11434/v1`、`LLM_MODEL=qwen2.5-3b-instruct`；DeepSeek 配置（备份 `.env.bak_deepseek`，当前 `.env` 使用）：`LLM_BASE_URL=https://api.deepseek.com/v1`、`LLM_MODEL=deepseek-chat`（密钥仅存 `.env`，不入文档/仓库）。两套仅改 API_KEY / BASE_URL / MODEL 三项 |
 | 代码改动 | `config.py` 新增 `llm_timeout`/`llm_max_tokens`；`llm.py` 的 `ChatOpenAI` 传入 `timeout`、`max_tokens`；`generator.py` 新增 `_postprocess_llm_text()`（Markdown 标题→【标题】、去 `**`/反引号；模型正文未标 `[n]` 时在末尾追加「参考来源 [i]《标题》（来源类型）」前 5 条兜底）；后端 `app.ai.timeout-ms` 60000→`${AI_TIMEOUT_MS:180000}` 并重新打包重启；前端 `askAi` 超时 240s；小程序 `utils/request.js` 支持透传 timeout、`pages/ai/ai.js` 对 `/ai/ask` 用 240s |
 | 实测 | `/health` → `"llm":"llm:qwen2.5-3b-instruct@http://127.0.0.1:11434/v1"`；后端 `/api/ai/ask` 一次完整回答约 35~90 s，输出【故障原因分析】【排查步骤】【维修建议】【安全提示】+ 参考来源；在 **milvus-lite + LLM** 模式下再跑 `full_test.py`：**194 项全部通过**（`.runtime\logs\full_test_llm.txt`） |
 | 对比测试 | 同 3 题 × 2 模式（抽取式 vs 大模型）实测：耗时 2.4~3.0s vs 49.9~69.7s；大模型四段齐全且带安全提示、聚焦去噪，抽取式逐条引用更强但容易混入无关案例。完整数据与原文见 `docs\06-大模型生成对比测试.md` |
@@ -168,8 +168,8 @@
 
 1. **微信小程序运行态（仍未验证）**：经注册表卸载项、开始菜单、常见目录排查，本机仅安装「微信」「企业微信」，**未安装微信开发者工具**，无法打开 `miniprogram/` 运行；本轮仅补跑 11 个 js 文件 `node --check` 全部通过。需在装有微信开发者工具的机器导入 `miniprogram/` 勾选「不校验合法域名」后实测（登录/工作台/设备/上报/工单/详情/AI/我的 8 页）。
 2. **独立部署的 Milvus 服务/集群（未验证）**：当前是 Milvus Lite 嵌入式引擎，未连 Docker 版或远程 19530 服务（连接串方式 `MILVUS_URI=http://host:19530` 已支持但未实测）。
-3. **云端大模型（未验证）**：本机无任何现成 API Key，DeepSeek 等云端模型未实测；当前大模型实测对象为本地 qwen2.5-3b-instruct（CPU）。
-4. **Neo4j 知识图谱、预警、绩效、压测** → **已于第 9 节补齐并实测**（Neo4j 用官方 neo4j-harness 内嵌 JVM，非独立服务；独立 Milvus 集群与云端大模型仍未验证）。
+3. **云端大模型（当时未验证 → 当晚已补测）**：2026-12-24 晚已拿到 API Key 并接入 DeepSeek `deepseek-chat`，20 题生成评测与 20 题检索消融全部完成，见 `docs\08-检索与问答效果评测.md`。
+4. **Neo4j 知识图谱、预警、绩效、压测** → **已于第 9 节补齐并实测**（Neo4j 用官方 neo4j-harness 内嵌 JVM，非独立服务；独立 Milvus 集群仍未验证）。
 
 ### 8.5 本轮同步的文档与脚本
 
@@ -251,11 +251,11 @@
 
 ### 9.5 未验证项（截至 2026-12-24 02:00）
 
-1. **云端大模型（DeepSeek 等）**：本机仍无 API Key，未实测；当前大模型实测对象是本地 qwen2.5-3b-instruct（CPU）。
+1. **云端大模型（当时未验证 → 当晚已补测）**：2026-12-24 晚已接入 DeepSeek `deepseek-chat` 完成 20 题实测（`docs\08`）；本地 qwen2.5-3b-instruct（CPU）作为离线备选保留。
 2. **微信小程序运行态**：本机未安装微信开发者工具，仍仅通过 JS/JSON 静态校验。
 3. **独立部署的 Milvus 服务/集群**：无 Docker/WSL，当前为官方 Milvus Lite 嵌入式引擎。
 4. **独立部署的 Neo4j 服务**：当前是官方 `neo4j-harness` 内嵌 JVM（Bolt 7687，无鉴权），接口与独立 Neo4j 5.x 一致但并非独立服务/集群。
-5. **生产环境并发**：只有同机压测（`docs\07` §6 已说明局限），无写密集场景与大数据量测试。
+5. **生产环境并发**：只有同机压测（`docs\07` §6、§7 已说明局限），无写密集场景与万级数据测试。
 
 ### 9.6 本轮同步的文档与脚本
 
@@ -266,3 +266,27 @@
 - `docs\04-MVP演示脚本.md`：演示前置增加 `graph.connected`；第 1 幕六卡 + 未处理预警面板；新增第 5 幕「预警中心、绩效统计与知识图谱」；Q1 更新为 279 项 / 73 项。
 - `docs\07-压测与性能报告.md`：新增（环境、方法、11 场景结果表、分场景解读、瓶颈与优化建议、6 条局限）。
 - `scripts\full_test.py`（L/M/N 段共 85 项 + 清理修正）、`scripts\ui_e2e.py`（新增第 9 节等共 73 项 + 图谱重建）、`scripts\perf_test.py`（新增）、`scripts\start-all.ps1` / `stop-all.ps1`（Neo4j harness 7687）。
+
+## 10. 2026-12-24 晚补测（DeepSeek 实测、检索与问答评测、扩规模压测、论文材料）
+
+| 项目 | 结果 | 证据 |
+| --- | --- | --- |
+| DeepSeek 云端大模型接入 | 用户提供 API Key 后写入 `ai-service\.env`（`LLM_BASE_URL=https://api.deepseek.com/v1`、`LLM_MODEL=deepseek-chat`），`/health` 显示 `llm:deepseek-chat@https://api.deepseek.com/v1`；20 题生成评测 20/20 成功，平均 2.89 s/题 | `docs\08` §4、`.runtime\eval_gen_deepseek.json` |
+| 本地 qwen2.5-3b 20 题完整评测 | 20/20 成功，平均 49.93 s/题；要点 token 命中 78.3%、全要点 14/18、四段 4/4、边界关键词识别 1/2（人工 2/2 有声明但拒答不彻底）；规程题出现事实错误（E15 2.5 vs 7.1 mm/s、E16 五定全漏） | `.runtime\eval_gen_llama3b.json`、`docs\08` §4 |
+| 抽取式 20 题评测 | 20/20 成功，0.59 s/题；要点 token 命中 63.0%、全要点 6/18、边界识别 0/2 | `.runtime\eval_gen_extractive.json` |
+| 检索消融（18 题） | 纯向量 Hit@1 94.4% / Recall@5 0.944 / MRR 0.963（49.1 ms）；混合检索 100% / 0.972 / 1.000（60.1 ms）；混合+图谱 100% / 0.972 / 1.000（648.2 ms，无排序增益） | `.runtime\eval_retrieval.json`、`docs\08` §3 |
+| 扩规模压测 | 备份种子库 → 造数到 200 设备 / 745 指标 / 530 工单 → 压测（1518 请求 0 错）→ 恢复种子库 → 再测一轮种子基线（1518 请求 0 错）；对比见 `docs\07` §7 | `.runtime\perf_result_scaled.json`、`perf_result_seed2.json` |
+| 文档与脚本 | 新增 `docs\08-检索与问答效果评测.md`、`docs\09` 论文骨架、`docs\10` 中期检查、`docs\11` 终期答辩大纲；`scripts\eval_retrieval.py`、`scripts\scale_seed.py`、`scripts\perf_test.py`；`start-all.ps1` 增加 `HF_HUB_OFFLINE=1` 避免离线启动时访问 HuggingFace 卡顿 | 本仓库 |
+
+**本节之后仍未验证项**：微信小程序开发者工具运行态（本机未装）、独立部署的 Milvus 服务/集群与独立 Neo4j 服务（无 Docker/WSL，当前用官方 Milvus Lite 与 neo4j-harness，接口一致）、本机 GPU 推理、生产环境并发。API Key 仅存 `ai-service\.env` 与 `.env.bak_deepseek`，不写入文档或仓库。
+
+## 11. 2026-12-24 13:30 功能与逻辑复测
+
+| 项目 | 结果 | 证据 |
+| --- | --- | --- |
+| `scripts\full_test.py`（A 认证 / B RBAC / C 设备 / D 工单状态机 / E 备件 / F 知识库 / G AI 诊断 / H 看板一致性 / I 用户 / J 上传 / K 健壮性 / L 预警引擎 / M 绩效 / N 图谱检索） | **283 / 283 通过**（N 段新增 18 项检索模式检查；在 DeepSeek 配置下运行，AI 段含真实云端生成） | `.runtime\logs\full_test_run_1224b.txt` |
+| `scripts\ui_e2e.py` 第一轮 | 72 / 73，**U4 失败**：看板显示设备 23 台（应为 20） | `.runtime\logs\ui_e2e_run_1224b.txt` |
+| 原因分析 | 不是业务逻辑缺陷：看板汇总走 Redis 30 s 缓存，设备/工单/备件/预警的 API 写操作都会主动清缓存；但 `full_test.py` 的清理是 **SQL 直删**，不经过 API，缓存里残留了测试期间的 23 台，下一轮 E2E 在 30 s 内读到旧值 | `DashboardService.java`（`CACHE_KEY` 30 s + `evictCache()`），`DeviceService.java` L116/136/162 |
+| 修复 | 给 `full_test.py` 清理段与 `ui_e2e.py` 预清理各加 `_redis_del("dashboard:summary:v1")`（原生 RESP 协议，db 5，不依赖 redis-py） | 两脚本已改并通过 `py_compile` |
+| `scripts\ui_e2e.py` 第二轮 | **73 / 73 通过**；结束后图谱恢复 71 节点 / 202 关系，工单 53、设备 20、文档 8、备件 12、用户 6 | `.runtime\logs\ui_e2e_run_1224c.txt` |
+| 数据库逻辑一致性探针（31 条 SQL） | 孤儿行 7 类（工单日志/备件/预警/指标/角色/切片/AI 消息）全为 0；状态机一致性 6 条（在办必有负责人、已归档必有完成与归档时间且归档≥完成、待派单无负责人、待派单/待接单无维修结果、已归档有工时）全通过；预警 5 条（幂等唯一、已处理有处理人、状态/级别合法、规则编码唯一）全通过；库存无负数、状态无非法值、工单号/设备号/用户名无重复。仅「crit 低于 warn」命中 2 条，核对为 `OIL_PRESSURE_LOW` / `OUTLET_PRESSURE_LOW` 两条 `<` 型低压规则，严重阈值 0.20 低于警告阈值 0.25 属正确逻辑，非缺陷 | 本轮控制台输出（临时脚本已清理） |

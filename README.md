@@ -108,26 +108,29 @@ E:\PythonProject5\-AI-Agent-\
 - **规则预警引擎**：`alert_rule` 15 条规则（振动/排气温度/轴承温度/油温/电机温度/减速机温度/柜温/母排温度/压差/油压/出口压力/冷凝压力/冷冻水温度/关节温度 14 条阈值规则 + 维保逾期 1 条），`alert_record` 预警记录；应用启动评估一次 + 每 60 秒定时评估 + `POST /api/alerts/evaluate` 手动评估；同设备同规则仅一条未处理、警告→严重原地升级、已忽略同级不重复、已处理仅在新读数/逾期加剧时复发；预警中心页面（列表/筛选/汇总 5 卡/处理/忽略/规则编辑启停）+ 看板预警卡 + AI/告警缓存联动失效。
 - **绩效统计**：`GET /api/stats/performance` 按工程师聚合被派单/归档/在办/完成率/平均维修工时/累计工时/平均响应时长（上报→接单）/平均闭环时长（上报→归档）/8 小时内完成率/紧急度分布/近 6 月归档，另含全局概览、近 6 月趋势、故障类型 TOP8；前端「绩效统计」页 6 卡 + 3 图 + 明细表（仅 ADMIN/DISPATCHER 可见，路由守卫 + 接口双层校验）。
 - **Neo4j 知识图谱增强检索（GraphRAG）**：图谱 71 节点（Fault 22 / Device 20 / Part 12 / DeviceCategory 9 / Document 8）、202 关系（MENTIONS 109 / HAS_FAULT 30 / OCCURS_ON 22 / RESOLVED_BY 21 / BELONGS_TO 20）；混合检索先查图得事实与关联文档，再给关联文档切片 +0.06 重排加权；回答带【知识图谱关联（Neo4j）】段与 `graph_facts/graph_docs`，AI 页展示图谱节点数与事实标签；知识库增删改/重建索引自动重建图谱；Neo4j 不可用自动降级。
-- **性能压测**：`scripts\perf_test.py` 覆盖 11 个场景（并发 2~10），实测结果见 `docs\07-压测与性能报告.md`。
+- **性能压测与扩规模对比**：`scripts\perf_test.py` 覆盖 11 个场景（并发 2~10，1518 请求 0 错误）；种子规模（20 设备 / 53 工单）与扩规模（`scripts\scale_seed.py` 追加到 200 设备 / 745 指标 / 530 工单）对比见 `docs\07-压测与性能报告.md` §7。
+- **检索消融与问答效果评测**：`POST :8000/ai/kb/search` 新增可选 `mode`（`vector` / `hybrid` / `hybrid_graph`，默认 `hybrid` 兼容旧调用）；`scripts\eval_retrieval.py` 在 18 道可答题 + 2 道边界题上评测：纯向量 Hit@1 94.4% → 混合检索 100%（+11 ms）；图谱加权无排序增益（648 ms），价值在关系事实注入；生成对比：抽取式 63.0%（6/18 全要点、0.59 s）、本地 3B 78.3%（14/18、49.93 s）、DeepSeek 100%（18/18 全要点、边界拒答 2/2、2.89 s），详见 `docs\08-检索与问答效果评测.md`。
+- **DeepSeek 云端大模型实测**：`ai-service\.env` 已切到 `deepseek-chat`（`https://api.deepseek.com/v1`），20 题平均 2.89 s/题（2.28~3.63 s）；本地 llama 配置备份在 `ai-service\.env.bak_llama`（切回只需覆盖 `.env` 并重启 AI 服务）。
+- **论文与答辩材料**：`docs\09-毕业论文初稿骨架.md`（摘要、7 章骨架、参考文献）、`docs\10-中期检查与进度报告.md`（含 2027-05 进度表与 2027-02 软件基本正常运行节点）、`docs\11-终期答辩PPT逐页大纲.md`（14 页逐页要点 + 讲稿 + 12 条答辩问答）。
 
-**尚未做 / 受限项（如实列出）**：云端大模型 DeepSeek 切换实测（缺 API Key，切模型只需改 `ai-service\.env` 三项）、微信开发者工具运行验证（本机未安装该工具）、独立部署的 Milvus 服务（本机无 Docker/WSL，当前用官方 Milvus Lite 嵌入式引擎，同一套 `MilvusClient` API）。
+**尚未做 / 受限项（如实列出）**：微信开发者工具运行验证（本机未安装该工具）、独立部署的 Milvus / Neo4j 服务（本机无 Docker/WSL，当前用官方 Milvus Lite 嵌入式引擎与 Neo4j harness，同一套 API）、本地 3B 模型 GPU 推理（本机无 GPU）、毕业设计正式答辩与查重提交（需本人完成）。
 
 **AI 最小可用链路（已实现并实测走通）**
 
 - `POST /api/ai/ask`：查询重写 Agent → 混合检索 Agent（文本知识库 + 若识别到设备则联查 MySQL 实时运行参数）→ 生成 Agent（带 [n] 引用与安全提示）；回答落库 `ai_conversation` / `ai_message`，Redis 10 分钟缓存重复问题。
-- 生成 Agent **已接入真实大模型**：LangChain `ChatOpenAI` 走本地 llama.cpp `llama-server`（qwen2.5-3b-instruct，OpenAI 兼容接口），输出【故障原因分析】【排查步骤】【维修建议】【安全提示】四段式并带 `[n]` 引用（模型漏标时由 `_postprocess_llm_text` 追加参考来源兜底）；LLM 不可用或调用超时时自动回退知识库抽取式生成 `extractive-fallback`，业务不中断。
+- 生成 Agent **已接入真实大模型**：LangChain `ChatOpenAI` 走 OpenAI 兼容接口，当前 `.env` 指向 DeepSeek `deepseek-chat`（约 2.9 s/题），输出【故障原因分析】【排查步骤】【维修建议】【安全提示】四段式并带正文内联 `[n]` 引用；也可改 `.env` 三项切回本地 llama.cpp `llama-server`（qwen2.5-3b-instruct，约 50 s/题，模型漏标 `[n]` 时由 `_postprocess_llm_text` 追加末尾参考来源兜底）；LLM 不可用或调用超时时自动回退知识库抽取式生成 `extractive-fallback`，业务不中断。
 - 对比开关：`POST /ai/ask` 加 `"force_extractive": true` 可跳过 LLM 走抽取式生成，用于同题对比（见 `docs\06-大模型生成对比测试.md`）。
 - AI 不可用时后端返回 503 并提示「已降级为传统工单流转模式」，不影响业务功能；后台顶栏与小程序「我的」均有 AI 在线状态指示。
 
-**3–4 月后移项（有意不在 2 月做）**：知识图谱（Neo4j）、主动预警/规则引擎、绩效统计、压测与性能报告、大模型线上报告等。**（上述前四项已于 2026-12-24 补齐，见上一节；「大模型线上报告」指 DeepSeek 云端对比，仍待 API Key。）**
+**3–4 月后移项（有意不在 2 月做）**：知识图谱（Neo4j）、主动预警/规则引擎、绩效统计、压测与性能报告、大模型线上报告等。**（已全部于 2026-12-24 补齐：前四项见上一节；「大模型线上报告」DeepSeek 云端对比见 `docs\08`，扩规模压测见 `docs\07` §7，论文/中期/答辩材料见 `docs\09`~`11`。）**
 
 ---
 
 ## 五、必须如实说明的四点技术取舍（答辩时可直接讲）
 
-1. **向量库：双实现，当前运行在真实 Milvus 引擎（Milvus Lite）上**：`vector_store.py` 同时实现 `LocalVectorStore`（`data/vectors.json` 持久化）与 `MilvusVectorStore`（`pymilvus.MilvusClient`）。本机无 Docker，采用官方 `milvus-lite`（`pip install milvus-lite`，嵌入式单文件引擎，与远程 Milvus 共用同一套 `MilvusClient` API）：`VECTOR_BACKEND=milvus` + `MILVUS_URI=./data/milvus_aiops.db`，集合 `aiops_knowledge` 已持久化 37 个切片，重启不丢；填 `http://host:19530` 即可切远程 Milvus 服务。279 项全量测试与 73 项浏览器 E2E 均在 milvus-lite 下通过。注意：是 Milvus Lite 嵌入式引擎，不是独立部署的 Milvus 集群。
+1. **向量库：双实现，当前运行在真实 Milvus 引擎（Milvus Lite）上**：`vector_store.py` 同时实现 `LocalVectorStore`（`data/vectors.json` 持久化）与 `MilvusVectorStore`（`pymilvus.MilvusClient`）。本机无 Docker，采用官方 `milvus-lite`（`pip install milvus-lite`，嵌入式单文件引擎，与远程 Milvus 共用同一套 `MilvusClient` API）：`VECTOR_BACKEND=milvus` + `MILVUS_URI=./data/milvus_aiops.db`，集合 `aiops_knowledge` 已持久化 37 个切片，重启不丢；填 `http://host:19530` 即可切远程 Milvus 服务。283 项全量测试（2026-12-24 13:40 复测，A~N 段）与 73 项浏览器 E2E 均在 milvus-lite 下通过。注意：是 Milvus Lite 嵌入式引擎，不是独立部署的 Milvus 集群。
 2. **Embedding 用真实模型 m3e-base**：`moka-ai/m3e-base`（768 维）经 hf-mirror 下载后本地加载，检索是真实向量语义检索；若模型下载失败，`embeddings.py` 会自动降级为 384 维字符 n-gram 哈希向量（`EMBEDDING_BACKEND=auto` 可改为 `hashing` 强制走降级）。当前运行状态见 `http://127.0.0.1:8000/health`。
-3. **大模型：本地 llama.cpp + qwen2.5-3b-instruct 实测跑通，未用云端 API**：本机无 NVIDIA GPU，从 ModelScope 下载 `qwen2.5-3b-instruct-q4_k_m.gguf`（2.1GB）并用 llama.cpp CPU 版 `llama-server.exe` 起 OpenAI 兼容服务（`-t 8`，20 线程反而只有 0.4 tok/s），`ai-service\.env` 配置 `LLM_API_KEY=sk-local-llama`、`LLM_BASE_URL=http://127.0.0.1:11434/v1`、`LLM_MODEL=qwen2.5-3b-instruct`，`.env` 的 `LLM_TIMEOUT=180`、`LLM_MAX_TOKENS=900`，后端 `app.ai.timeout-ms` 调至 180000、前端/小程序 `askAi` 超时 240s。实测一次诊断约 35~90 秒（3B Q4 量化 CPU 推理）。**切 DeepSeek 只改 `LLM_API_KEY`/`LLM_BASE_URL`/`LLM_MODEL` 三项即可**；未配置或调用失败自动回退 `extractive-fallback`。回答质量是 3B 小模型水平，与云端大模型有差距，对比数据见 `docs\06`。
+3. **大模型：本地 llama.cpp 与云端 DeepSeek 均已实测，当前 `.env` 指向 DeepSeek**：本机无 NVIDIA GPU，本地用 llama.cpp CPU 版 `llama-server.exe` 跑 `qwen2.5-3b-instruct-q4_k_m.gguf`（2.1GB，`-t 8`，20 线程反而只有 0.4 tok/s），20 题实测平均 49.93 秒/题（20.4~74.9 s），要点 token 命中 78.3%（14/18），规程题会编数字；已切换 DeepSeek `deepseek-chat`（`LLM_BASE_URL=https://api.deepseek.com/v1`，`LLM_TIMEOUT=180`、`LLM_MAX_TOKENS=900`），20 题平均 2.89 s/题、要点 100%（18/18）、四段式结构完整、逐句 `[n]` 引用、边界题拒答 2/2（`docs\06`、`docs\08`）。**切换方式**：改 `ai-service\.env` 的 `LLM_API_KEY`/`LLM_BASE_URL`/`LLM_MODEL` 三项并重启 AI 服务；本地 llama 三项备份在 `ai-service\.env.bak_llama`，DeepSeek 配置备份在 `ai-service\.env.bak_deepseek`（密钥仅存 `.env`，不写入文档/仓库）。未配置或调用失败自动回退 `extractive-fallback`。
 4. **知识图谱：Neo4j 5.26 用 neo4j-harness 内嵌 JVM 运行，不是独立安装的 Neo4j 服务**：本机无 Docker/WSL，且 `dist.neo4j.org` 对任何版本下载均返回 403；改从 Maven 中央仓库取官方 `org.neo4j.test:neo4j-harness:5.26.0`，在 `.runtime\neo4j-server\` 建小 Maven 工程、shade 打成 `neo4j-harness-server-1.0.0.jar`，启动时以 Bolt 协议监听 `127.0.0.1:7687`（无鉴权），数据目录 `.runtime\neo4j\data` 持久化；AI 服务用官方 `neo4j` Python 驱动连接，接口与独立 Neo4j 5.x 完全一致（换 `NEO4J_URI` 即可连独立服务）。如实说明：是内嵌 JVM 形态，不是独立集群。
 
 ---
@@ -136,7 +139,7 @@ E:\PythonProject5\-AI-Agent-\
 
 - **前端提示网络异常 / 后端没起**：看 `.runtime\logs\backend.err.log`；8080 被占用先跑 `stop-all.ps1`。
 - **页面显示 AI 离线**：AI 服务首次启动要加载 m3e-base（约 15–60 秒），稍等刷新；失败看 `.runtime\logs\ai.err.log`。业务功能不依赖 AI。
-- **AI 诊断回答慢（30~90 秒）或提示超时**：本地 3B 模型 CPU 推理本身较慢，属正常现象；确认 `http://127.0.0.1:11434/health` 返回 `{"status":"ok"}`（`start-all.ps1` 会自动拉起 `llama-server`）。若 11434 未启动，AI 服务等待 LLM 超时（180s）后自动回退抽取式生成（秒级），不会报错。
+- **AI 诊断回答慢（30~90 秒）或提示超时**：说明当前走的是本地 3B 模型（CPU 推理本身较慢），确认 `http://127.0.0.1:11434/health` 返回 `{"status":"ok"}`（`start-all.ps1` 会自动拉起 `llama-server`）；若 11434 未启动，AI 服务等待 LLM 超时（180s）后自动回退抽取式生成（秒级），不会报错。**当前 `.env` 已指向 DeepSeek 云端（2~4 秒/题），一般不会遇到慢响应**；切换到本地模型后才会出现 50~70 秒等待。若 DeepSeek 调用失败同样自动回退抽取式。
 - **知识库「已索引」为 0**：执行过 `init-db.ps1` 重置后需要重建索引——管理员登录后台「知识库管理 -> 重建向量索引」，或 `POST /api/knowledge/reindex`（需 ADMIN Token）；AI 服务重启时若发现向量库为空也会自动重建。
 - **小程序请求失败**：确认已勾选「不校验合法域名」；真机预览需把 `miniprogram/utils/request.js` 里的 `127.0.0.1` 换成电脑局域网 IP，并确认 Windows 防火墙允许 8080 端口入站。此真机场景本机未实测，仅开发者工具模拟器路径已验证可行。
 - **上传的图片在哪**：`backend/uploads/`，经后端静态映射 `/uploads/**` 访问，前端 Vite 已代理 `/uploads`。

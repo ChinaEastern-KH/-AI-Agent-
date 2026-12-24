@@ -112,6 +112,7 @@ class IngestRequest(BaseModel):
 class SearchRequest(BaseModel):
     query: str
     top_k: Optional[int] = None
+    mode: str = "hybrid"  # vector / hybrid / hybrid_graph（消融评测用；默认 hybrid）
 
 
 class GraphQueryRequest(BaseModel):
@@ -167,10 +168,21 @@ def kb_reindex():
 @app.post("/ai/kb/search")
 def kb_search(req: SearchRequest):
     top_k = req.top_k or settings.default_top_k
+    mode = req.mode if req.mode in ("vector", "hybrid", "hybrid_graph") else "hybrid"
     start = time.perf_counter()
-    results = search_chunks(req.query, top_k)
+    boost_titles = None
+    if mode == "hybrid_graph":
+        try:
+            rewrite = query_rewrite_agent.rewrite(req.query, None)
+            boost_titles = set(get_graph().search(req.query, rewrite.device).get("docTitles") or [])
+        except Exception as e:  # 图谱不可用时退化为纯 hybrid
+            logger.warning("检索评测模式图谱增强失败，退化为 hybrid：%s", e)
+            boost_titles = set()
+    results = search_chunks(req.query, top_k, boost_titles=boost_titles, mode=mode)
     return {
         "query": req.query,
+        "mode": mode,
+        "graphBoostTitles": sorted(boost_titles or []),
         "topK": top_k,
         "durationMs": int((time.perf_counter() - start) * 1000),
         "results": [
@@ -184,6 +196,7 @@ def kb_search(req: SearchRequest):
                 "score": round(float(r.get("score", 0.0)), 4),
                 "keywordOverlap": r.get("keyword_overlap"),
                 "hybridScore": r.get("hybrid_score"),
+                "graphBoost": r.get("graph_boost", 0),
             }
             for i, r in enumerate(results)
         ],

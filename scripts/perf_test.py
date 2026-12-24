@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 API = "http://127.0.0.1:8080/api"
 AI = "http://127.0.0.1:8000"
+TAG = os.getenv("PERF_TAG", "").strip()
 
 
 def request(method, url, body=None, token=None, timeout=120):
@@ -108,7 +109,7 @@ def main():
          lambda: request("GET", API + "/devices/1", token=token)),
         ("工单分页列表", "GET /api/work-orders?page=1&size=10", 10, 300,
          lambda: request("GET", API + "/work-orders?page=1&size=10", token=token)),
-        ("预警规则评估（幂等写事务）", "POST /api/alerts/evaluate（15 规则 × 20 设备 + 去重防风暴）", 2, 20,
+        ("预警规则评估（幂等写事务）", "POST /api/alerts/evaluate（15 规则 × 当前全量设备 + 去重防风暴）", 2, 20,
          lambda: request("POST", API + "/alerts/evaluate", {}, token=token)),
         ("预警汇总统计", "GET /api/alerts/summary", 10, 200,
          lambda: request("GET", API + "/alerts/summary", token=token)),
@@ -126,10 +127,11 @@ def main():
 
     out = {
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "tag": TAG,
         "env": {"python": platform.python_version(), "os": platform.platform(), "processor": platform.processor()},
         "scenarios": results,
     }
-    out_path = ROOT / ".runtime" / "perf_result.json"
+    out_path = ROOT / ".runtime" / (f"perf_result_{TAG}.json" if TAG else "perf_result.json")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n结果已写入 {out_path}")

@@ -46,7 +46,7 @@ class HybridRetrievalAgent:
             )
 
         # 2) 文本知识检索（向量 + 关键词 + 图谱加权）
-        chunks = kb.search_chunks(rewrite.rewritten_query, top_k=top_k, boost_titles=boost_titles)
+        chunks = kb.search_chunks(rewrite.rewritten_query, top_k=top_k, boost_titles=boost_titles, mode="hybrid_graph")
         boosted = sum(1 for c in chunks if c.get("graph_boost"))
         routes.append(
             f"文本知识检索：向量召回 + 关键词重排 + 图谱加权 Top-{top_k}，命中 {len(chunks)} 条知识片段"

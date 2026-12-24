@@ -28,6 +28,25 @@ def check(name, cond, detail=""):
     print(f"[{mark}] {name}" + (f"  -- {detail}" if (detail and not cond) else ""))
 
 
+def _redis_del(key, host="127.0.0.1", port=6379, db=5):
+    """用原生 RESP 协议删一个 Redis 键（不依赖 redis-py）。后端 Redis 配置：database=5。"""
+    try:
+        import socket
+        with socket.create_connection((host, port), timeout=3) as s:
+            def cmd(*parts):
+                buf = f"*{len(parts)}\r\n".encode()
+                for p in parts:
+                    b = str(p).encode("utf-8")
+                    buf += f"${len(b)}\r\n".encode() + b + b"\r\n"
+                s.sendall(buf)
+                return s.recv(256)
+            cmd("SELECT", db)
+            cmd("DEL", key)
+        print(f"   已清除 Redis 缓存键 {key} (db{db})")
+    except Exception as e:
+        print("   清除 Redis 缓存键跳过:", e)
+
+
 def call(method, path, token=None, body=None, timeout=120, accept="application/json"):
     url = API + urllib.parse.quote(path, safe="/?=&,")
     data = None
@@ -689,6 +708,27 @@ check("N12 GraphRAG：引用来源带 graphBoost 图谱加权（+0.06）", any((
       str([(c.get("title"), c.get("graphBoost")) for c in ra["citations"][:5]]))
 ok("N13 图谱接口参数校验：不存在的设备 ID 提问不崩溃", call("POST", "/ai/graph/query", ADM, {"question": "空压机异响", "deviceId": 99999}), lambda d: isinstance(d.get("facts"), list))
 
+# 检索消融模式（POST :8000/ai/kb/search 的可选 mode 参数，默认 hybrid 保持兼容）
+def _ai_kb_search(payload):
+    rq = urllib.request.Request("http://127.0.0.1:8000/ai/kb/search", data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                                method="POST", headers={"Content-Type": "application/json; charset=utf-8"})
+    with urllib.request.urlopen(rq, timeout=60) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+_sv = _ai_kb_search({"query": "空压机排气温度高怎么处理？", "top_k": 5, "mode": "vector"})
+check("N14 检索模式 vector：仅按向量分、无图谱加权", _sv.get("mode") == "vector" and len(_sv["results"]) == 5 and all((r.get("graphBoost") or 0) == 0 for r in _sv["results"])
+      and _sv["results"][0]["hybridScore"] == _sv["results"][0]["score"] and _sv["graphBoostTitles"] == [],
+      f"mode={_sv.get('mode')} top={_sv['results'][0]['hybridScore']}/{_sv['results'][0]['score']}")
+_sh = _ai_kb_search({"query": "空压机排气温度高怎么处理？", "top_k": 5})
+check("N15 检索模式默认值兼容：不传 mode 等价 hybrid，无 graphBoost", _sh.get("mode") == "hybrid" and len(_sh["results"]) == 5
+      and all((r.get("graphBoost") or 0) == 0 for r in _sh["results"]), f"mode={_sh.get('mode')}")
+_sg = _ai_kb_search({"query": "空压机排气温度高怎么处理？", "top_k": 5, "mode": "hybrid_graph"})
+check("N16 检索模式 hybrid_graph：图谱关联文档 +0.06 加权并返回 graphBoostTitles", _sg.get("mode") == "hybrid_graph" and len(_sg.get("graphBoostTitles") or []) >= 1
+      and any((r.get("graphBoost") or 0) == 0.06 for r in _sg["results"]) and any("GA160" in t for t in _sg["graphBoostTitles"]),
+      f"titles={_sg.get('graphBoostTitles')} boosts={[r.get('graphBoost') for r in _sg['results']]}")
+_si = _ai_kb_search({"query": "离心泵轴承过热", "top_k": 3, "mode": "invalid_mode"})
+check("N17 检索模式非法值回退 hybrid 不报错", _si.get("mode") == "hybrid" and len(_si["results"]) == 3, f"mode={_si.get('mode')}")
+
 # =====================================================================
 # 清理：恢复工单/日志/备件消耗到测试前状态，恢复库存，删除测试用户与上传文件
 print("\n========== 清理测试数据 ==========")
@@ -713,6 +753,7 @@ cur.execute("SELECT status, COUNT(*) FROM device GROUP BY status"); print("   �
 cur.execute("SELECT COUNT(*) FROM work_order"); print("   工单总数:", cur.fetchone()[0], "(起始", START_MAX_ID, ")")
 cur.execute("SELECT stock FROM spare_part WHERE id=1"); print("   SP-001 库存:", cur.fetchone()[0])
 conn.close()
+_redis_del("dashboard:summary:v1")   # 清理走的是 SQL 直删，不会触发后端缓存失效；这里直接删掉看板缓存键，避免下一轮测试读到 30s 内的旧汇总
 if up:
     import os
     p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend", "uploads", up["fileName"])

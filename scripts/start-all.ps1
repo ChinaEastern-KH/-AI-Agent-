@@ -117,6 +117,7 @@ if (Test-Port 8000) {
     Write-Host 'AI 服务已在运行'
 } else {
     $env:HF_ENDPOINT = 'https://hf-mirror.com'
+$env:HF_HUB_OFFLINE = '1'   # 模型已缓存到本机，离线加载避免启动时访问 huggingface 重试卡顿
     $aiDir = Join-Path $Root 'ai-service'
     Start-Process -FilePath $Python -ArgumentList '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8000' -WorkingDirectory $aiDir -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Logs 'ai.out.log') -RedirectStandardError (Join-Path $Logs 'ai.err.log') | Out-Null
     Write-Host 'AI 服务启动中（首次加载 m3e-base 模型约需 15~60 秒）…'
