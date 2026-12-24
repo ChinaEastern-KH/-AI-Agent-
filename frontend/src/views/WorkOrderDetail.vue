@@ -13,7 +13,8 @@
         </div>
         <div class="head-actions">
           <el-button @click="aiAssist" :loading="aiLoading">AI 诊断建议</el-button>
-          <el-button v-if="canAssign" type="primary" @click="openAssign">派单</el-button>
+          <el-button v-if="canAssign" type="primary" @click="openAssign">智能派单 / 派单</el-button>
+          <el-button v-if="canRate" type="warning" plain @click="openRate">满意度评价</el-button>
           <el-button v-if="canAccept" type="primary" @click="doAccept">接单</el-button>
           <el-button v-if="canComplete" type="primary" @click="openComplete">完成维修</el-button>
           <el-button v-if="canArchive" type="success" @click="doArchive">验收归档</el-button>
@@ -44,6 +45,15 @@
           <el-descriptions-item label="上报人">{{ order.reporterName }}</el-descriptions-item>
           <el-descriptions-item label="负责人">{{ order.assigneeName || '未指派' }}</el-descriptions-item>
           <el-descriptions-item label="维修工时">{{ order.repairHours != null ? order.repairHours + ' h' : '-' }}</el-descriptions-item>
+          <el-descriptions-item label="客户满意度" :span="2">
+            <template v-if="order.satisfactionScore">
+              <el-rate :model-value="order.satisfactionScore" disabled />
+              <span style="margin-left: 10px">{{ order.satisfactionScore }} 星</span>
+              <span v-if="order.satisfactionComment" class="muted" style="margin-left: 10px">「{{ order.satisfactionComment }}」</span>
+              <span class="muted" style="margin-left: 8px">{{ order.ratedAt }}</span>
+            </template>
+            <span v-else class="muted">{{ order.status === '已归档' ? '待上报人评价' : '归档后可评价' }}</span>
+          </el-descriptions-item>
           <el-descriptions-item label="故障描述" :span="2">
             <div class="pre-wrap">{{ order.description }}</div>
           </el-descriptions-item>
@@ -97,18 +107,55 @@
       </div>
     </div>
 
-    <!-- 派单 -->
-    <el-dialog v-model="assignVisible" title="派发工单" width="420px">
-      <el-form label-width="90px">
-        <el-form-item label="维修工程师">
-          <el-select v-model="assignForm.assigneeId" placeholder="选择工程师" style="width: 100%">
+    <!-- 智能派单 / 派单 -->
+    <el-dialog v-model="assignVisible" title="智能派单推荐（负载 + 经验 + 满意度综合打分）" width="680px">
+      <div v-loading="recLoading">
+        <p class="muted" style="margin-top: 0">{{ recData.strategy || '正在计算推荐得分…' }}</p>
+        <el-table :data="recCandidates" size="small" border highlight-current-row @row-click="(r) => { assignForm.assigneeId = r.userId }" style="cursor: pointer; margin-bottom: 12px">
+          <el-table-column label="" width="44">
+            <template #default="{ row }">
+              <el-radio :model-value="assignForm.assigneeId" :value="row.userId" @change="assignForm.assigneeId = row.userId"><span /></el-radio>
+            </template>
+          </el-table-column>
+          <el-table-column label="推荐" width="66">
+            <template #default="{ row }"><el-tag :type="row.rank === 1 ? 'success' : 'info'" size="small">#{{ row.rank }}</el-tag></template>
+          </el-table-column>
+          <el-table-column prop="realName" label="工程师" width="90" />
+          <el-table-column label="综合得分" width="88"><template #default="{ row }"><b>{{ row.score }}</b></template></el-table-column>
+          <el-table-column prop="activeCount" label="在办" width="56" />
+          <el-table-column prop="categoryArchived" label="同类经验" width="80" />
+          <el-table-column label="推荐理由" min-width="200">
+            <template #default="{ row }">{{ (row.reasons || []).join('；') }}</template>
+          </el-table-column>
+        </el-table>
+      </div>
+      <el-form label-width="110px">
+        <el-form-item label="手动指定工程师">
+          <el-select v-model="assignForm.assigneeId" placeholder="选择工程师（也可点击上方推荐行）" style="width: 100%">
             <el-option v-for="e in engineers" :key="e.id" :label="`${e.realName}（${e.username}）`" :value="e.id" />
           </el-select>
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="assignVisible = false">取消</el-button>
+        <el-button type="success" plain :loading="acting" @click="doAutoAssign">一键智能派单（选最高分）</el-button>
         <el-button type="primary" :loading="acting" @click="doAssign">确认派单</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 满意度评价 -->
+    <el-dialog v-model="rateVisible" title="工单满意度评价" width="460px">
+      <el-form label-width="80px">
+        <el-form-item label="服务评分" required>
+          <el-rate v-model="rateForm.score" :texts="['很不满意', '不满意', '一般', '满意', '非常满意']" show-text />
+        </el-form-item>
+        <el-form-item label="评价留言">
+          <el-input v-model="rateForm.comment" type="textarea" :rows="3" maxlength="200" show-word-limit placeholder="对维修速度、维修质量、服务态度的评价（可选）" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="rateVisible = false">取消</el-button>
+        <el-button type="primary" :loading="acting" @click="doRate">提交评价</el-button>
       </template>
     </el-dialog>
 
@@ -181,13 +228,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore, STATUS_LABELS, STATUS_TAG_TYPE, URGENCY_TAG_TYPE, ACTION_LABELS } from '../stores/user'
 import {
   getWorkOrder, assignWorkOrder, acceptWorkOrder, completeWorkOrder, archiveWorkOrder, cancelWorkOrder,
-  getEngineers, getSpareParts, askAi
+  getEngineers, getSpareParts, askAi, rateWorkOrder, getDispatchRecommend, autoAssignWorkOrder
 } from '../api'
 
 const route = useRoute()
 const router = useRouter()
 const store = useUserStore()
-const LOG_TYPES = { CREATE: 'danger', ASSIGN: 'warning', ACCEPT: 'primary', COMPLETE: 'primary', ARCHIVE: 'success', CANCEL: 'info' }
+const LOG_TYPES = { CREATE: 'danger', ASSIGN: 'warning', ACCEPT: 'primary', COMPLETE: 'primary', ARCHIVE: 'success', CANCEL: 'info', RATE: 'warning' }
 const STEP_INDEX = { 待派单: 0, 待接单: 1, 维修中: 2, 待验收: 3, 已归档: 5 }
 
 const loading = ref(false)
@@ -202,10 +249,17 @@ const canAccept = computed(() => order.status === '待接单' && (store.isAdmin 
 const canComplete = computed(() => order.status === '维修中' && (store.isAdmin || isMe()))
 const canArchive = computed(() => order.status === '待验收' && store.hasRole('ADMIN', 'DISPATCHER'))
 const canCancel = computed(() => ['待派单', '待接单'].includes(order.status) && store.hasRole('ADMIN', 'DISPATCHER'))
+const canRate = computed(() => order.status === '已归档' && !order.satisfactionScore && (store.isAdmin || order.reporterId === store.user?.id))
 
 const assignVisible = ref(false)
 const engineers = ref([])
 const assignForm = reactive({ assigneeId: null })
+const recData = ref({})
+const recLoading = ref(false)
+const recCandidates = computed(() => recData.value.candidates || [])
+
+const rateVisible = ref(false)
+const rateForm = reactive({ score: 5, comment: '' })
 
 const completeVisible = ref(false)
 const spareParts = ref([])
@@ -238,9 +292,45 @@ async function load() {
 async function openAssign() {
   assignForm.assigneeId = null
   assignVisible.value = true
+  recData.value = {}
   if (!engineers.value.length) {
     try { engineers.value = await getEngineers() } catch (e) { /* ignore */ }
   }
+  recLoading.value = true
+  try {
+    const rec = await getDispatchRecommend(order.id)
+    recData.value = rec
+    if (rec.best) assignForm.assigneeId = rec.best.userId
+  } catch (e) { /* 推荐失败仍允许手动派单 */ } finally {
+    recLoading.value = false
+  }
+}
+
+async function doAutoAssign() {
+  acting.value = true
+  try {
+    const res = await autoAssignWorkOrder(order.id)
+    ElMessage.success(`已智能派单给 ${res.assigneeName || '推荐工程师'}`)
+    assignVisible.value = false
+    await load()
+  } finally { acting.value = false }
+}
+
+function openRate() {
+  rateForm.score = 5
+  rateForm.comment = ''
+  rateVisible.value = true
+}
+
+async function doRate() {
+  if (!rateForm.score || rateForm.score < 1) { ElMessage.warning('请选择 1~5 星评分'); return }
+  acting.value = true
+  try {
+    await rateWorkOrder(order.id, { score: rateForm.score, comment: rateForm.comment })
+    ElMessage.success('感谢您的满意度评价！')
+    rateVisible.value = false
+    await load()
+  } finally { acting.value = false }
 }
 
 async function doAssign() {

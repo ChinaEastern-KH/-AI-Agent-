@@ -290,3 +290,44 @@
 | 修复 | 给 `full_test.py` 清理段与 `ui_e2e.py` 预清理各加 `_redis_del("dashboard:summary:v1")`（原生 RESP 协议，db 5，不依赖 redis-py） | 两脚本已改并通过 `py_compile` |
 | `scripts\ui_e2e.py` 第二轮 | **73 / 73 通过**；结束后图谱恢复 71 节点 / 202 关系，工单 53、设备 20、文档 8、备件 12、用户 6 | `.runtime\logs\ui_e2e_run_1224c.txt` |
 | 数据库逻辑一致性探针（31 条 SQL） | 孤儿行 7 类（工单日志/备件/预警/指标/角色/切片/AI 消息）全为 0；状态机一致性 6 条（在办必有负责人、已归档必有完成与归档时间且归档≥完成、待派单无负责人、待派单/待接单无维修结果、已归档有工时）全通过；预警 5 条（幂等唯一、已处理有处理人、状态/级别合法、规则编码唯一）全通过；库存无负数、状态无非法值、工单号/设备号/用户名无重复。仅「crit 低于 warn」命中 2 条，核对为 `OIL_PRESSURE_LOW` / `OUTLET_PRESSURE_LOW` 两条 `<` 型低压规则，严重阈值 0.20 低于警告阈值 0.25 属正确逻辑，非缺陷 | 本轮控制台输出（临时脚本已清理） |
+
+## 12. 2026-12-24 晚收尾补做与修复附注（开题报告对齐）
+
+> 说明：第 1~11 节为历史原始记录，保留不改；本节记录按开题报告补齐功能、修复缺陷后的最新状态。
+
+### 12.1 新增功能
+
+| 模块 | 实现内容 | 主要位置 |
+| --- | --- | --- |
+| SSE 流式打字机 | `POST /api/ai/ask/stream`（事件 `meta/delta/replace/done/saved/error`），Web AI 页流式开关、小程序 `enableChunked` + 自研增量 UTF-8 解码器 + 流失败自动回退非流式 | `AiController`、`AiService`、`ai-service/app/main.py`、`AiDiagnosis.vue`、`miniprogram/utils/request.js`、`miniprogram/pages/ai/ai.js` |
+| 生成反思闭环 | `validate_draft`（长度/引用范围/四段结构/`[n]` 存在性）→ 问题清单驱动 LLM 单次修复 → 仅问题数不增加时采纳 → 剥离越界引用；pytest 9 项全通过 | `ai-service/app/agents/generator.py`、`tests/test_reflection.py` |
+| 满意度评价 | 已归档工单由上报人/ADMIN 一次性 1~5 星 + ≤200 字评语，写 `RATE` 日志，汇入绩效 `avgSatisfaction/ratedCount/satisfactionRate` 与派单推荐权重 | `WorkOrderService.rate`、`WorkOrderDetail.vue`、小程序 `order-detail` |
+| 智能派单推荐 | 负载 40 + 同类设备经验 35 + 同类故障经验 15 + 历史满意度 10；推荐排序/理由/一键自动派单（仅待派单） | `WorkOrderService.recommendDispatch/autoAssign`、`WorkOrderController` |
+| 故障热力图 | 看板 `faultHeatmap`（类别×近 6 月已归档工单数），前端 ECharts 热力图 | `DashboardService`、`Dashboard.vue` |
+| 新预警规则 | `RUN_HOURS_HIGH`（16000/20000h）、`FAULT_FREQ_30D`（8/12 次），规则总数 15 → **17** | `AlertService`、`sql/schema.sql`、`sql/seed_base.sql` |
+| 数据库备份 | 每日 02:30 自动 + `POST /api/system/backup` 手动 + `GET /api/system/backups` 列表；`mysqldump` 优先、失败回退 JDBC 逻辑导出；独立脚本 `scripts/backup-db.ps1` | `DatabaseBackupService`、`SystemController`、`Stats.vue` |
+| 并发安全工单号 | `biz_sequence` 表原子 UPSERT 发号（事务前非事务方法取号），Hikari 池上限 20 | `WorkOrderService.generateOrderNo`、`sql/schema.sql`、`application.yml` |
+| 自动升级与 HTTPS | `SchemaUpgradeRunner` 幂等补列/表/规则；`application-https.yml` HTTPS profile（8443） | `common/SchemaUpgradeRunner.java`、`application-https.yml` |
+| 脚本与仓库卫生 | `start-all.ps1`/`init-db.ps1`/`backup-db.ps1` 重写（UTF-8 BOM、自动探测 JDK17/Python venv/便携 MySQL/Redis）；`.gitignore` 忽略 `.env`、`.env.bak*`、`milvus_aiops.db`、`backups/`，并已 `git rm --cached` 历史误跟踪文件（仅移出索引，不删本地文件） | `scripts/*.ps1`、`.gitignore` |
+
+### 12.2 修复的真实缺陷
+
+1. **50 并发工单号重复**：原 `selectCount` 发号在高并发下产生 `Duplicate entry 'WO...'`。历经 `GET_LOCK`（连接不一致释放失败）、JVM `ReentrantLock`（50/50 唯一但提交串行 P95 2301ms、≤1s 仅 30%）后，最终改用 `biz_sequence` 原子 UPSERT + 事务前取号：**0 错误、50/50 唯一、P95 852.5ms、最大 962.8ms、100% ≤1s**。
+2. **SSE 未登录返回 500**：`@PostMapping(produces="text/event-stream;charset=UTF-8")` 导致鉴权异常无法输出 JSON（`No acceptable representation`）；移除 `produces` 后未登录返回规范 `{"code":401,...}`。
+3. **备份走 JDBC 兜底时布尔值转义异常**：`jdbcDump` 将 Boolean 转 `1/0`；`mysqldump` 自动探测 `.runtime/tools/mysql-*` 与 `MYSQLDUMP_PATH`，临时文件写 ASCII `java.io.tmpdir` 再复制，规避中文路径。
+4. **PowerShell 脚本中文 BOM 乱码**：三个 `.ps1` 统一以 UTF-8 BOM 保存并通过 PowerShell 语法解析 0 错误。
+5. **测试跳过计数偏差**：N 段实际 18 项断言（N7 含接口+结果两次检查），`SKIPPED_COUNT` 由 17 修正为 18，全量启用图谱口径为 320 项。
+
+### 12.3 最新验证结果
+
+| 项目 | 结果 |
+| --- | --- |
+| `scripts/full_test.py`（A~M + O 段；Neo4j 未连接自动跳过 N 段 18 项） | **302 / 302 通过，0 失败**（O 段覆盖满意度、智能派单、热力图、新规则、SSE、备份共 37 项断言；测试后数据库恢复种子态） |
+| `ai-service/tests/test_reflection.py`（pytest，mock LLM） | **9 / 9 通过** |
+| `scripts/perf_test.py`（16 场景，含 50 并发读与 50 线程移动端并发写） | **3068 请求，0 错误**；50 并发写 100% ≤1s，工单号 50/50 唯一（详见 `docs/07` §8） |
+| 前端构建 | `npm run build` 通过（仅 chunk 体积提示） |
+| 小程序静态检查 | 所有修改的 JS 文件 `node --check` 通过；本机未装微信开发者工具，运行态仍未验证 |
+| 备份接口 | `GET /api/system/backups` 正常，`mysqldump` 与 JDBC 兜底均实测可用 |
+| 服务健康 | `{"status":"UP","mysql":true,"redis":true,"ai":true}`；AI 服务 `/health` 显示 DeepSeek LLM、37 切片（本轮为 `VECTOR_BACKEND=local` + hashing 降级，双实现同 API） |
+
+**仍未验证项（更新）**：微信开发者工具真机/模拟器运行态（本机未装）、独立部署 Milvus/Neo4j 服务（当前为 Milvus Lite/local 与 neo4j-harness；全新 `.runtime` 未构建 harness jar 时图谱自动降级并跳过 N 段）、语音上报 ASR、可视化应急指挥大屏、轻量级微调（LoRA）、多租户隔离、10 万设备/百万向量规模实测、GPU 推理。**安全提醒**：DeepSeek API Key 仍保存在本地 `ai-service\.env`（已 gitignore），历史提交中的 `.env.bak_*` 已移出 git 索引，建议尽快在 DeepSeek 控制台吊销旧 Key 并重签。

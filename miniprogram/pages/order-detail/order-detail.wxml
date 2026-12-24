@@ -29,6 +29,10 @@
       <view class="info-row"><text class="info-label">故障类型</text><text class="info-value">{{detail.faultType || '-'}}</text></view>
       <view class="info-row"><text class="info-label">上报人</text><text class="info-value">{{detail.reporterName}} · {{detail.createdAt}}</text></view>
       <view class="info-row"><text class="info-label">负责人</text><text class="info-value">{{detail.assigneeName || '未指派'}}</text></view>
+      <view wx:if="{{detail.satisfactionScore}}" class="info-row">
+        <text class="info-label">满意度</text>
+        <text class="info-value" style="color:#b0741f;font-weight:600;">{{detail.satisfactionScore}} 星{{detail.satisfactionComment ? ' · ' + detail.satisfactionComment : ''}}</text>
+      </view>
       <view class="block-label">故障描述</view>
       <view class="pre">{{detail.description}}</view>
       <image wx:if="{{detail.imageUrl}}" src="{{detail.imageUrl}}" mode="aspectFill" class="scene-img" />
@@ -76,6 +80,25 @@
     <view wx:if="{{canComplete}}" class="action-btn action-main" bindtap="openComplete">完成维修</view>
     <view wx:if="{{canArchive}}" class="action-btn action-main" bindtap="archive">验收归档</view>
     <view wx:if="{{canCancel}}" class="action-btn action-cancel" bindtap="cancel">取消工单</view>
+    <view wx:if="{{canRate}}" class="action-btn action-main" bindtap="openRate">评价满意度</view>
+  </view>
+
+  <!-- 满意度评价面板 -->
+  <view wx:if="{{showRate}}" class="mask" bindtap="closeRate">
+    <view class="sheet" catchtap="noop">
+      <view class="sheet-title">工单满意度评价</view>
+      <view class="stars">
+        <view wx:for="{{[1,2,3,4,5]}}" wx:key="*this" class="star {{item <= rateScore ? 'star-on' : ''}}" data-s="{{item}}" bindtap="pickStar">★</view>
+      </view>
+      <view class="field">
+        <view class="field-label">评价留言（可选）</view>
+        <textarea class="field-textarea" maxlength="200" placeholder="对维修速度、维修质量的评价" placeholder-class="placeholder" value="{{rateComment}}" bindinput="onRateComment" />
+      </view>
+      <view class="sheet-actions">
+        <button class="btn-plain flex1" bindtap="closeRate">取消</button>
+        <button class="btn-primary flex1" loading="{{submitting}}" bindtap="submitRate">提交评价</button>
+      </view>
+    </view>
   </view>
 
   <!-- 完成维修面板 -->

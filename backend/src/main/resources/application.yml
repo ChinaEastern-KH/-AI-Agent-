@@ -13,6 +13,9 @@ spring:
     url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3307}/${DB_NAME:ai_ops}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
     username: ${DB_USER:root}
     password: ${DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      minimum-idle: 4
   data:
     redis:
       host: ${REDIS_HOST:127.0.0.1}
@@ -45,6 +48,11 @@ app:
     base-url: ${AI_BASE_URL:http://127.0.0.1:8000}
     timeout-ms: ${AI_TIMEOUT_MS:180000}
   upload-dir: ${UPLOAD_DIR:./uploads}
+  backup:
+    enabled: ${BACKUP_ENABLED:true}
+    cron: ${BACKUP_CRON:0 30 2 * * ?}
+    dir: ${BACKUP_DIR:./backups}
+    retention: ${BACKUP_RETENTION:14}
 
 logging:
   level:

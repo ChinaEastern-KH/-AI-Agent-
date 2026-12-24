@@ -116,6 +116,19 @@ class MilvusVectorStore:
         self.client = MilvusClient(uri=self.uri)
         if not self.client.has_collection(self.collection):
             self._create_collection()
+        else:
+            try:
+                desc = self.client.describe_collection(self.collection)
+                for f in desc.get("fields", []):
+                    ftype = str(f.get("type", "")).upper()
+                    if "VECTOR" in ftype and "SPARSE" not in ftype and "BINARY" not in ftype:
+                        cdim = int(f.get("params", {}).get("dim") or f.get("dimension") or 0)
+                        if cdim and cdim != self.dim:
+                            raise ValueError(f"Milvus 集合维度 {cdim} 与当前 Embedding 维度 {self.dim} 不一致")
+            except ValueError:
+                raise
+            except Exception as e:
+                logger.warning("读取 Milvus 集合维度失败（跳过维度检查）：%s", e)
         # Milvus 重启/重连后集合处于 released 状态，必须先 load 才能检索
         self.client.load_collection(self.collection)
         logger.info("Milvus 已连接：%s，集合=%s", self.uri, self.collection)
@@ -199,7 +212,11 @@ def get_vector_store():
         from .embeddings import get_embedder
 
         dim = get_embedder().dim
-        _store = MilvusVectorStore(dim)
+        try:
+            _store = MilvusVectorStore(dim)
+        except Exception as e:
+            logger.warning("Milvus 不可用（%s），自动回退本地向量库 local-numpy-json（不影响问答）", e)
+            _store = LocalVectorStore(settings.data_dir)
     else:
         _store = LocalVectorStore(settings.data_dir)
     return _store

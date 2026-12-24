@@ -44,13 +44,31 @@ public class WorkOrderController {
 
     @PostMapping
     public Result<WorkOrder> create(@Valid @RequestBody WorkOrderCreateRequest req) {
-        return Result.ok(workOrderService.create(req));
+        String orderNo = workOrderService.generateOrderNo();
+        return Result.ok(workOrderService.createWithNo(req, orderNo));
     }
 
     @PostMapping("/{id}/assign")
     @RequireRole({"ADMIN", "DISPATCHER"})
     public Result<WorkOrder> assign(@PathVariable Long id, @Valid @RequestBody WorkOrderActionRequests.AssignRequest req) {
         return Result.ok(workOrderService.assign(id, req.getAssigneeId()));
+    }
+
+    @GetMapping("/{id}/dispatch-recommend")
+    @RequireRole({"ADMIN", "DISPATCHER"})
+    public Result<java.util.Map<String, Object>> dispatchRecommend(@PathVariable Long id) {
+        return Result.ok(workOrderService.recommendDispatch(id));
+    }
+
+    @PostMapping("/{id}/auto-assign")
+    @RequireRole({"ADMIN", "DISPATCHER"})
+    public Result<WorkOrder> autoAssign(@PathVariable Long id) {
+        return Result.ok(workOrderService.autoAssign(id));
+    }
+
+    @PostMapping("/{id}/rate")
+    public Result<WorkOrder> rate(@PathVariable Long id, @Valid @RequestBody WorkOrderActionRequests.RateRequest req) {
+        return Result.ok(workOrderService.rate(id, req));
     }
 
     @PostMapping("/{id}/accept")

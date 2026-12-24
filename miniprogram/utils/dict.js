@@ -29,7 +29,8 @@ const ACTION_LABELS = {
   ACCEPT: '接单',
   COMPLETE: '维修完成',
   ARCHIVE: '归档',
-  CANCEL: '取消'
+  CANCEL: '取消',
+  RATE: '满意度评价'
 }
 
 function roleText(roles) {

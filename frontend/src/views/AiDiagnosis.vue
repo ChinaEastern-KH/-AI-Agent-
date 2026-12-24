@@ -58,7 +58,7 @@
                 <span v-if="m.meta.cached">命中缓存</span>
               </div>
               <div v-if="m.meta?.rewritten && m.role === 'assistant'" class="rewritten">查询重写：{{ m.meta.rewritten }}</div>
-              <div class="msg-text">{{ m.content }}</div>
+              <div class="msg-text">{{ m.content }}<span v-if="streamingActive && idx === messages.length - 1" class="type-cursor">▍</span></div>
               <div v-if="m.role === 'assistant' && m.meta?.graphFacts && m.meta.graphFacts.length" class="graph-facts">
                 <div class="graph-title">知识图谱关联（Neo4j）</div>
                 <div class="graph-list">
@@ -88,7 +88,7 @@
           </div>
         </div>
 
-        <div v-if="asking" class="msg assistant">
+        <div v-if="asking && !streamingActive" class="msg assistant">
           <div class="msg-avatar">AI</div>
           <div class="msg-bubble thinking">正在检索知识库并生成诊断建议<span class="dots">…</span></div>
         </div>
@@ -100,6 +100,7 @@
             <el-option v-for="d in devices" :key="d.id" :label="`${d.name}（${d.deviceNo}）`" :value="d.id" />
           </el-select>
           <span class="muted">不选设备则仅基于知识库回答</span>
+          <el-switch v-model="streamEnabled" active-text="流式打字机" size="small" style="margin-left: auto" />
         </div>
         <div class="input-row">
           <el-input
@@ -121,7 +122,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { askAi, getAiConversations, getAiMessages, deleteAiConversation, getAiStatus, getAllDevices } from '../api'
+import { askAi, askAiStream, getAiConversations, getAiMessages, deleteAiConversation, getAiStatus, getAllDevices } from '../api'
 
 const route = useRoute()
 const SUGGESTIONS = [
@@ -139,6 +140,8 @@ const question = ref('')
 const deviceId = ref(null)
 const devices = ref([])
 const asking = ref(false)
+const streamingActive = ref(false)
+const streamEnabled = ref(true)
 const chatBody = ref()
 const status = ref(null)
 
@@ -207,8 +210,79 @@ async function ask(preset) {
   messages.value.push({ role: 'user', content: q, citations: [] })
   question.value = ''
   asking.value = true
+  streamingActive.value = false
   scrollBottom()
   try {
+    if (streamEnabled.value) {
+      const assistant = {
+        role: 'assistant',
+        content: '',
+        citations: [],
+        meta: {}
+      }
+      let pushed = false
+      const ensurePushed = () => {
+        if (!pushed) { messages.value.push(assistant); pushed = true }
+      }
+      try {
+        await askAiStream(
+          { question: q, deviceId: deviceId.value || null, conversationId: currentConvId.value },
+          {
+            onEvent(ev) {
+              if (ev.type === 'meta') {
+                ensurePushed()
+                assistant.citations = ev.citations || []
+                Object.assign(assistant.meta, {
+                  rewritten: ev.rewritten_query,
+                  route: Array.isArray(ev.route) ? ev.route.join(' → ') : ev.route,
+                  metrics: ev.metrics || [],
+                  graphFacts: ev.graph_facts || [],
+                  graphDocs: ev.graph_docs || []
+                })
+              } else if (ev.type === 'delta') {
+                ensurePushed()
+                streamingActive.value = true
+                assistant.content += ev.delta || ''
+                scrollBottom()
+              } else if (ev.type === 'replace') {
+                ensurePushed()
+                assistant.content = ev.content || assistant.content
+              } else if (ev.type === 'done') {
+                ensurePushed()
+                assistant.content = ev.answer || assistant.content
+                assistant.citations = ev.citations || assistant.citations
+                Object.assign(assistant.meta, {
+                  durationMs: ev.duration_ms,
+                  mode: ev.mode,
+                  reflected: ev.reflected
+                })
+              } else if (ev.type === 'saved') {
+                currentConvId.value = ev.conversationId || currentConvId.value
+                loadConversations()
+              } else if (ev.type === 'error') {
+                throw new Error(ev.message || '流式生成失败')
+              }
+            }
+          }
+        )
+        if (assistant.content) return
+        // 若流结束仍无内容则回退非流式
+        if (pushed) messages.value.pop()
+        streamingActive.value = false
+        throw new Error('empty-stream')
+      } catch (streamErr) {
+        // 已收到部分流内容时不再重复追加；尚未出字则自动回退非流式接口
+        if (pushed && assistant.content) {
+          assistant.meta.durationMs = assistant.meta.durationMs || '中断'
+          return
+        }
+        if (pushed) messages.value.pop()
+        streamingActive.value = false
+        if (streamErr && streamErr.message && !streamErr.message.includes('empty-stream') && !streamErr.message.includes('流式请求失败') && streamErr.message !== 'Failed to fetch') {
+          ElMessage.warning('流式输出异常，已自动回退普通问答：' + streamErr.message)
+        }
+      }
+    }
     const res = await askAi({ question: q, deviceId: deviceId.value || null, conversationId: currentConvId.value })
     messages.value.push({
       role: 'assistant',
@@ -231,6 +305,7 @@ async function ask(preset) {
     messages.value.pop()
   } finally {
     asking.value = false
+    streamingActive.value = false
     scrollBottom()
   }
 }
@@ -293,6 +368,8 @@ onMounted(async () => {
 .graph-chip { font-size: 11.5px; background: #eef3fa; border: 1px solid #c9d7ea; color: #2c466e; border-radius: 6px; padding: 3px 8px; }
 .graph-chip i { font-style: normal; color: #8a9bb5; }
 .thinking { color: #6b5f54; font-size: 13px; }
+.type-cursor { color: #3a5a8c; animation: blink 0.9s infinite; font-weight: 700; }
+@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
 .chat-input { border-top: 1px solid #eadfd0; padding: 12px 16px 14px; background: #fcfaf6; }
 .input-top { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .input-row { display: flex; gap: 10px; align-items: stretch; }

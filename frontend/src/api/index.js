@@ -31,6 +31,9 @@ export const acceptWorkOrder = (id) => request.post(`/work-orders/${id}/accept`)
 export const completeWorkOrder = (id, data) => request.post(`/work-orders/${id}/complete`, data)
 export const archiveWorkOrder = (id) => request.post(`/work-orders/${id}/archive`)
 export const cancelWorkOrder = (id, reason) => request.post(`/work-orders/${id}/cancel`, { reason })
+export const rateWorkOrder = (id, data) => request.post(`/work-orders/${id}/rate`, data)
+export const getDispatchRecommend = (id) => request.get(`/work-orders/${id}/dispatch-recommend`)
+export const autoAssignWorkOrder = (id) => request.post(`/work-orders/${id}/auto-assign`)
 
 // ---- 备件 ----
 export const getSpareParts = (params) => request.get('/spare-parts', { params })
@@ -74,8 +77,57 @@ export const ignoreAlert = (id, note) => request.post(`/alerts/${id}/ignore`, { 
 export const getAlertRules = () => request.get('/alerts/rules')
 export const updateAlertRule = (id, data) => request.put(`/alerts/rules/${id}`, data)
 
-// ---- 绩效统计 ----
+// ---- 绩效统计与数据库备份 ----
 export const getPerformanceStats = () => request.get('/stats/performance')
+export const getBackups = () => request.get('/system/backups')
+export const createBackupNow = () => request.post('/system/backup', {}, { timeout: 300000 })
+
+// ---- AI 流式问答（SSE，打字机效果） ----
+export async function askAiStream(data, handlers = {}) {
+  const token = localStorage.getItem('aiops_token') || ''
+  const resp = await fetch('/api/ai/ask/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(data)
+  })
+  const ct = resp.headers.get('content-type') || ''
+  if (!resp.ok || !ct.includes('text/event-stream') || !resp.body) {
+    let msg = `流式请求失败（HTTP ${resp.status}）`
+    try {
+      const j = await resp.json()
+      if (j.message) msg = j.message
+    } catch (e) { /* ignore */ }
+    throw new Error(msg)
+  }
+  const reader = resp.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+  const handleBlock = (block) => {
+    const lines = block.split(/\r?\n/).filter((l) => l.startsWith('data:'))
+    if (!lines.length) return
+    const raw = lines.map((l) => l.slice(5).trimStart()).join('\n')
+    let ev
+    try {
+      ev = JSON.parse(raw)
+    } catch (e) { return }
+    if (handlers.onEvent) handlers.onEvent(ev)
+  }
+  while (true) {
+    const { value, done } = await reader.read()
+    if (value) {
+      buffer += decoder.decode(value, { stream: true })
+      buffer = buffer.replace(/\r\n/g, '\n')
+      const parts = buffer.split('\n\n')
+      buffer = parts.pop() || ''
+      parts.forEach(handleBlock)
+    }
+    if (done) {
+      buffer += decoder.decode()
+      if (buffer.trim()) handleBlock(buffer)
+      break
+    }
+  }
+}
 
 // ---- 知识图谱 ----
 export const getGraphStats = () => request.get('/ai/graph/stats')

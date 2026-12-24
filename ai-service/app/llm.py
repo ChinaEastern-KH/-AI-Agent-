@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """LangChain 大模型调用封装（OpenAI 兼容接口）。未配置 API Key 时返回 None，由上层走抽取式生成。"""
 import logging
-from typing import Optional
+from typing import Iterator, Optional
 
 from .config import settings
 
@@ -12,6 +12,7 @@ class LLMClient:
     def __init__(self):
         self.available = False
         self.chain = None
+        self.llm = None
         self.mode = "extractive-fallback（未配置 LLM_API_KEY）"
         if not settings.llm_api_key.strip():
             return
@@ -49,6 +50,33 @@ class LLMClient:
             logger.warning("LLM 初始化失败，将使用抽取式生成：%s", e)
             self.available = False
             self.chain = None
+
+    def complete_with_prompt(self, system_prompt: str, user_input: str) -> Optional[str]:
+        """使用自定义 system 提示词调用 LLM（供反思修正等二次生成使用）。"""
+        if not self.available or self.llm is None:
+            return None
+        try:
+            from langchain_core.output_parsers import StrOutputParser
+            from langchain_core.prompts import ChatPromptTemplate
+
+            prompt = ChatPromptTemplate.from_messages([("system", system_prompt), ("human", "{user_input}")])
+            chain = prompt | self.llm | StrOutputParser()
+            text = (chain.invoke({"user_input": user_input}) or "").strip()
+            return text or None
+        except Exception as e:
+            logger.warning("LLM 自定义提示调用失败：%s", e)
+            return None
+
+    def stream_complete(self, user_input: str) -> Iterator[str]:
+        """流式输出 token 增量（OpenAI 兼容接口 stream=True）。失败时不抛错，由上层回退。"""
+        if not self.available or self.chain is None:
+            return
+        try:
+            for chunk in self.chain.stream({"user_input": user_input}):
+                if chunk:
+                    yield str(chunk)
+        except Exception as e:
+            logger.warning("LLM 流式调用中断：%s", e)
 
     def complete(self, user_input: str) -> Optional[str]:
         if not self.available or self.chain is None:

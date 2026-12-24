@@ -10,4 +10,5 @@ public class AiAskRequest {
     private Long deviceId;
     private Long conversationId;
     private Integer topK;
+    private Boolean forceExtractive;
 }

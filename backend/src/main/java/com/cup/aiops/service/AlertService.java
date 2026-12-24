@@ -9,10 +9,12 @@ import com.cup.aiops.entity.AlertRecord;
 import com.cup.aiops.entity.AlertRule;
 import com.cup.aiops.entity.Device;
 import com.cup.aiops.entity.DeviceMetric;
+import com.cup.aiops.entity.WorkOrder;
 import com.cup.aiops.mapper.AlertRecordMapper;
 import com.cup.aiops.mapper.AlertRuleMapper;
 import com.cup.aiops.mapper.DeviceMapper;
 import com.cup.aiops.mapper.DeviceMetricMapper;
+import com.cup.aiops.mapper.WorkOrderMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -38,6 +40,8 @@ import java.util.Set;
  * 主动预警规则引擎：
  * - 指标阈值规则：基于每台设备每个指标的最新一条 device_metric 读数，按 > / >= / < / <= 比较警告阈值与严重阈值；
  * - 维保逾期规则：上次维保日期 + 维保周期 < 今天，按逾期天数判定严重程度；
+ * - 运行时长规则：device.run_hours 达到设定阈值触发保养/大修预警；
+ * - 历史故障频率规则：近 30 天非取消工单数达到阈值触发频繁故障预警；
  * - 去重：同一设备 + 同一规则只保留一条「未处理」预警；若读数由警告升级为严重则更新原预警；
  * - 防风暴：已忽略的同级预警不再重复生成（仅当由警告升级为严重时重新告警）；已处理的预警仅在出现晚于处置时间的新读数
  *   （或维保逾期天数继续增大）时才重新生成；
@@ -49,11 +53,13 @@ import java.util.Set;
 public class AlertService {
 
     private static final Set<String> OPERATORS = Set.of(">", ">=", "<", "<=");
+    private static final int FAULT_FREQ_WINDOW_DAYS = 30;
 
     private final AlertRuleMapper ruleMapper;
     private final AlertRecordMapper recordMapper;
     private final DeviceMapper deviceMapper;
     private final DeviceMetricMapper metricMapper;
+    private final WorkOrderMapper workOrderMapper;
     private final DashboardService dashboardService;
 
     private record Trigger(String level, BigDecimal threshold, BigDecimal value, String metricName, String message,
@@ -105,9 +111,19 @@ public class AlertService {
         }
 
         LocalDateTime now = LocalDateTime.now();
+        LocalDateTime freqWindowStart = now.minusDays(FAULT_FREQ_WINDOW_DAYS);
+        boolean needFreq = rules.stream().anyMatch(r -> r.getEnabled() != null && r.getEnabled() == 1 && "fault_freq".equals(r.getRuleType()));
+        Map<Long, List<WorkOrder>> recentOrdersByDevice = new HashMap<>();
+        if (needFreq) {
+            for (WorkOrder o : workOrderMapper.selectList(new LambdaQueryWrapper<WorkOrder>()
+                    .ge(WorkOrder::getCreatedAt, freqWindowStart).ne(WorkOrder::getStatus, "已取消"))) {
+                recentOrdersByDevice.computeIfAbsent(o.getDeviceId(), k -> new ArrayList<>()).add(o);
+            }
+        }
         int created = 0, escalated = 0, checked = 0, suppressed = 0;
         for (AlertRule rule : rules) {
-            boolean maintenance = "maintenance".equals(rule.getRuleType());
+            String type = rule.getRuleType() == null ? "metric" : rule.getRuleType();
+            boolean maintenance = "maintenance".equals(type);
             if (!maintenance && !StringUtils.hasText(rule.getMetricKey())) continue;
             for (Device d : devices) {
                 // 停用 / 报废设备不产生运行预警
@@ -115,6 +131,12 @@ public class AlertService {
                 Trigger t;
                 if (maintenance) {
                     t = checkMaintenance(d, rule);
+                } else if ("run_hours".equals(type)) {
+                    t = checkThresholdValue(d, d.getRunHours() == null ? null : BigDecimal.valueOf(d.getRunHours()), "累计运行时长", rule);
+                } else if ("fault_freq".equals(type)) {
+                    List<WorkOrder> list = recentOrdersByDevice.getOrDefault(d.getId(), List.of());
+                    long cnt = list.stream().filter(o -> o.getCreatedAt() != null && !o.getCreatedAt().isBefore(freqWindowStart)).count();
+                    t = checkThresholdValue(d, BigDecimal.valueOf(cnt), "近30天故障次数", rule);
                 } else {
                     DeviceMetric m = latest.get(d.getId() + "|" + rule.getMetricKey());
                     if (m == null || m.getMetricValue() == null) continue;
@@ -241,6 +263,29 @@ public class AlertService {
         String message = d.getName() + " 已逾期维保 " + overdue + " 天（上次维保 " + d.getLastMaintenanceDate()
                 + "，周期 " + d.getMaintenanceCycleDays() + " 天，应于 " + due + " 前完成）";
         return new Trigger(level, crit, BigDecimal.valueOf(overdue), "维保逾期天数", message, null);
+    }
+
+    /** 通用阈值比较（用于累计运行时长 run_hours、近 30 天故障频率 fault_freq） */
+    private Trigger checkThresholdValue(Device d, BigDecimal val, String metricName, AlertRule rule) {
+        if (val == null) return null;
+        String op = StringUtils.hasText(rule.getOperator()) ? rule.getOperator().trim() : ">=";
+        BigDecimal warn = rule.getWarnValue();
+        BigDecimal crit = rule.getCritValue();
+        String level = null;
+        BigDecimal hit = null;
+        if (crit != null && matches(val, op, crit)) {
+            level = "严重";
+            hit = crit;
+        } else if (warn != null && matches(val, op, warn)) {
+            level = "警告";
+            hit = warn;
+        }
+        if (level == null) return null;
+        String unit = StringUtils.hasText(rule.getUnit()) ? rule.getUnit() : "";
+        String suffix = "run_hours".equals(rule.getRuleType()) || "run_hours".equals(rule.getMetricKey())
+                ? "，建议安排预防性维保/大修" : "，建议排查设备劣化根因";
+        String message = d.getName() + " " + metricName + "为 " + fmt(val) + unit + "（" + level + "阈值 " + op + " " + fmt(hit) + unit + suffix + "）";
+        return new Trigger(level, hit, val, metricName, message, null);
     }
 
     private boolean matches(BigDecimal val, String op, BigDecimal threshold) {

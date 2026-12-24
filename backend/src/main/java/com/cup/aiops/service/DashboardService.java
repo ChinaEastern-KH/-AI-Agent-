@@ -163,6 +163,46 @@ public class DashboardService {
                 }).collect(Collectors.toList());
         result.put("faultDistribution", faultDist);
 
+        // ---- 设备类别 × 近 6 月故障热力图（按上报工单统计，不含已取消）----
+        LocalDateTime heatStart = YearMonth.now().minusMonths(5).atDay(1).atStartOfDay();
+        Map<Long, String> catNameMap = new HashMap<>();
+        for (DeviceCategory c : categories) catNameMap.put(c.getId(), c.getName());
+        Map<Long, Long> devCatMap = new HashMap<>();
+        for (Device d : devices) devCatMap.put(d.getId(), d.getCategoryId());
+        Map<String, Long> heatMap = new HashMap<>();
+        Map<Long, Long> heatCatTotals = new HashMap<>();
+        for (WorkOrder o : orders) {
+            if ("已取消".equals(o.getStatus()) || o.getCreatedAt() == null || o.getCreatedAt().isBefore(heatStart)) continue;
+            Long cid = devCatMap.get(o.getDeviceId());
+            if (cid == null || !catNameMap.containsKey(cid)) continue;
+            String m = o.getCreatedAt().format(DateTimeFormatter.ofPattern("yyyy-MM"));
+            heatMap.merge(cid + "|" + m, 1L, Long::sum);
+            heatCatTotals.merge(cid, 1L, Long::sum);
+        }
+        List<Long> heatCatIds = heatCatTotals.entrySet().stream()
+                .sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
+                .limit(8).map(Map.Entry::getKey).collect(Collectors.toList());
+        List<String> heatMonths = new ArrayList<>();
+        for (int i = 5; i >= 0; i--) {
+            heatMonths.add(YearMonth.now().minusMonths(i).format(DateTimeFormatter.ofPattern("yyyy-MM")));
+        }
+        List<String> heatCats = new ArrayList<>();
+        List<List<Object>> heatData = new ArrayList<>();
+        for (Long cid : heatCatIds) heatCats.add(catNameMap.get(cid));
+        for (int ci = 0; ci < heatCatIds.size(); ci++) {
+            for (int mi = 0; mi < heatMonths.size(); mi++) {
+                long v = heatMap.getOrDefault(heatCatIds.get(ci) + "|" + heatMonths.get(mi), 0L);
+                List<Object> cell = new ArrayList<>();
+                cell.add(ci); cell.add(mi); cell.add(v);
+                heatData.add(cell);
+            }
+        }
+        Map<String, Object> faultHeatmap = new LinkedHashMap<>();
+        faultHeatmap.put("categories", heatCats);
+        faultHeatmap.put("months", heatMonths);
+        faultHeatmap.put("data", heatData);
+        result.put("faultHeatmap", faultHeatmap);
+
         // ---- 近 6 个月工单趋势 ----
         YearMonth current = YearMonth.now();
         List<String> months = new ArrayList<>();

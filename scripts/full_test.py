@@ -453,7 +453,7 @@ def db_open_count():
 
 ev1 = ok("L1 管理员手动评估规则引擎返回统计", call("POST", "/alerts/evaluate", ADM),
          lambda d: all(k in d for k in ("rules", "devices", "checked", "created", "escalated", "suppressed", "open", "durationMs"))
-         and d["rules"] == 15 and d["devices"] == 20 + 3 and d["checked"] > 0)
+         and d["rules"] == 17 and d["devices"] == 20 + 3 and d["checked"] > 0)
 r_td = td_alerts()
 check("L2 TD 触发生成 2 条警告（VIBRATION_HIGH + MAINTENANCE_DUE）",
       len(r_td) == 2 and {r["rule_code"] for r in r_td} == {"VIBRATION_HIGH", "MAINTENANCE_DUE"}
@@ -536,8 +536,8 @@ ig2 = ok("L16 调度员忽略新预警", call("POST", f"/alerts/{mrows[1]['id']}
 ok("L16 忽略后评估不再生成", call("POST", "/alerts/evaluate", ADM), lambda d: d["created"] == 0 and len(td_alerts(TD, "MAINTENANCE_DUE")) == 2)
 
 # 规则读取 / 校验 / 权限
-rules = ok("L17 规则列表 15 条且全部启用", call("GET", "/alerts/rules", ADM), lambda d: len(d) == 15 and all(r["enabled"] == 1 for r in d))
-ok("L17 操作工可只读规则列表", call("GET", "/alerts/rules", OPR), lambda d: len(d) == 15)
+rules = ok("L17 规则列表 17 条且全部启用", call("GET", "/alerts/rules", ADM), lambda d: len(d) == 17 and all(r["enabled"] == 1 for r in d))
+ok("L17 操作工可只读规则列表", call("GET", "/alerts/rules", OPR), lambda d: len(d) == 17)
 err("L18 操作工无权修改规则", call("PUT", f"/alerts/rules/{rules[0]['id']}", OPR, {"enabled": 0}), 403)
 err("L18 工程师无权修改规则", call("PUT", f"/alerts/rules/{rules[0]['id']}", ENG, {"enabled": 0}), 403)
 err("L19 非法比较符被拒", call("PUT", f"/alerts/rules/{rules[0]['id']}", ADM, {"operator": "=="}), 400)
@@ -562,7 +562,7 @@ cur.execute("SELECT alert_no FROM alert_record WHERE status='未处理'"); open_
 conn.close()
 sm = ok("L22 预警汇总统计可读", call("GET", "/alerts/summary", ADM), lambda d: d["total"] == db_all and d["open"] == ast.get("未处理", 0)
         and d["severe"] == db_sev and d["warning"] == db_warn and d["handled"] == ast.get("已处理", 0) and d["ignored"] == ast.get("已忽略", 0)
-        and d["rulesTotal"] == 15 and d["rulesEnabled"] == 15)
+        and d["rulesTotal"] == 17 and d["rulesEnabled"] == 17)
 check("L22 汇总 recent 未处理数 = min(5, open) 且严重优先", len(sm["recent"]) == min(5, sm["open"]) and all(r["status"] == "未处理" for r in sm["recent"])
       and [r["level"] for r in sm["recent"]] == sorted([r["level"] for r in sm["recent"]], key=lambda x: 0 if x == "严重" else 1),
       str([(r["alertNo"], r["level"]) for r in sm["recent"]]))
@@ -582,6 +582,8 @@ ok("L25 操作工可读预警列表与汇总", call("GET", "/alerts/summary", OP
 print("\n========== M. 绩效统计 ==========")
 conn = db(); cur = conn.cursor()
 # 先清理 L 段临时预警设备（T-ALT-1/2/3），使后续 M/N 段（及图谱重建）面对的就是 20 台种子设备
+cur.execute("DELETE FROM work_order_log WHERE order_id IN (SELECT id FROM work_order WHERE order_no LIKE 'WOFQ%')")
+cur.execute("DELETE FROM work_order WHERE order_no LIKE 'WOFQ%'")
 cur.execute("DELETE FROM alert_record WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
 cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
 cur.execute("DELETE FROM device WHERE device_no LIKE 'T-ALT-%'")
@@ -665,6 +667,14 @@ conn.close()
 
 # =====================================================================
 print("\n========== N. Neo4j 知识图谱增强检索 ==========")
+import os as _os
+_st_graph = call("GET", "/ai/status", ADM)
+_graph_conn = bool(_st_graph[0] == 200 and _st_graph[2] and _st_graph[2].get("graph", {}).get("connected"))
+SKIP_GRAPH = _os.getenv("SKIP_NEO4J", "") == "1" or ("--skip-neo4j" in sys.argv) or not _graph_conn
+SKIPPED_COUNT = 0
+if SKIP_GRAPH:
+    print(f"[SKIP] Neo4j 图谱未连接或未启用（graph.connected={_graph_conn}），跳过 N1~N17 图谱专项 18 项断言；设置 SKIP_NEO4J=0 且启动 Neo4j 可完整执行")
+    SKIPPED_COUNT = 18
 # 先清理 D/I/J 段创建的测试工单：图谱按「已归档工单」聚合 HAS_FAULT，测试工单会改变关系数，需在种子工单基础上验收 71/202
 _c = db(); _cur = _c.cursor()
 _cur.execute("SELECT id FROM work_order WHERE id > %s", (START_MAX_ID,))
@@ -676,63 +686,198 @@ if _tmp_ids:
     _cur.execute(f"DELETE FROM work_order WHERE id IN ({_ph})", _tmp_ids)
     print(f"   已清理测试工单 {len(_tmp_ids)} 张（ids {_tmp_ids[0]}~{_tmp_ids[-1]}），后续图谱重建基于 53 张种子工单")
 _c.close()
-gs = ok("N1 图谱统计接口可用且已连接", call("GET", "/ai/graph/stats", ADM),
-        lambda d: d["enabled"] is True and d["connected"] is True and d["nodes"] >= 70 and d["relationships"] >= 190
-        and d["labels"].get("Fault", 0) >= 20 and d["labels"].get("Document") == 8 and "MENTIONS" in d["relationTypes"])
-ok("N2 操作工可只读图谱统计", call("GET", "/ai/graph/stats", OPR), lambda d: d["connected"] is True)
-err("N3 操作工无权重建图谱", call("POST", "/ai/graph/rebuild", OPR), 403)
-err("N4 工程师无权重建图谱", call("POST", "/ai/graph/rebuild", ENG), 403)
-rb = ok("N5 管理员重建图谱：71 节点 / 202 关系 / 22 故障 / 8 文档", call("POST", "/ai/graph/rebuild", ADM, timeout=180),
-        lambda d: d["rebuilt"] is True and d["nodes"] == 71 and d["relationships"] == 202 and d["faults"] == 22 and d["documents"] == 8
-        and d["devices"] == 20 and d["parts"] == 12 and d["docFaultLinks"] > 0)
-aist = ok("N6 /ai/status 返回图谱状态", call("GET", "/ai/status", OPR), lambda d: d["healthy"] is True and d.get("graph", {}).get("connected") is True and d["graph"]["nodes"] == 71)
-gq = ok("N7 图谱查询：1号空压机 + 排气温度高", call("POST", "/ai/graph/query", ADM, {"question": "1号空压机排气温度高是什么原因？", "deviceId": 1}),
-        lambda d: d["enabled"] is True and len(d["facts"]) >= 3 and len(d["docTitles"]) >= 1 and all(k in d["facts"][0] for k in ("subject", "relation", "object")))
-check("N7 图谱查询结果包含设备类别/历史故障/关联文档/常用备件", any("属于设备类别" == f["relation"] for f in gq["facts"]) and any("历史故障" == f["relation"] for f in gq["facts"])
-      and any("参考文档" == f["relation"] for f in gq["facts"]) and any("常用备件" == f["relation"] for f in gq["facts"]) and "1号空压机" in gq["facts"][0]["subject"],
-      str(gq["facts"][:4]))
-gq2 = call("POST", "/ai/graph/query", ADM, {"question": "2号离心泵轴承温度高", "deviceId": 9})
-check("N8 图谱查询：2号离心泵返回自身图谱事实（不串设备）", gq2[0] == 200 and len(gq2[2]["facts"]) >= 1 and "2号离心泵" in gq2[2]["facts"][0]["subject"], str(gq2[2].get("facts", [])[:2]))
-gq3 = call("POST", "/ai/graph/query", ADM, {"question": "完全不相关zzz问题"})
-check("N9 图谱查询无命中时返回空事实不报错", gq3[0] == 200 and gq3[2]["facts"] == [], f"code={gq3[0]} facts={len(gq3[2].get('facts', [])) if gq3[2] else None}")
+if not SKIP_GRAPH:
+    gs = ok("N1 图谱统计接口可用且已连接", call("GET", "/ai/graph/stats", ADM),
+            lambda d: d["enabled"] is True and d["connected"] is True and d["nodes"] >= 70 and d["relationships"] >= 190
+            and d["labels"].get("Fault", 0) >= 20 and d["labels"].get("Document") == 8 and "MENTIONS" in d["relationTypes"])
+    ok("N2 操作工可只读图谱统计", call("GET", "/ai/graph/stats", OPR), lambda d: d["connected"] is True)
+    err("N3 操作工无权重建图谱", call("POST", "/ai/graph/rebuild", OPR), 403)
+    err("N4 工程师无权重建图谱", call("POST", "/ai/graph/rebuild", ENG), 403)
+    rb = ok("N5 管理员重建图谱：71 节点 / 202 关系 / 22 故障 / 8 文档", call("POST", "/ai/graph/rebuild", ADM, timeout=180),
+            lambda d: d["rebuilt"] is True and d["nodes"] == 71 and d["relationships"] == 202 and d["faults"] == 22 and d["documents"] == 8
+            and d["devices"] == 20 and d["parts"] == 12 and d["docFaultLinks"] > 0)
+    aist = ok("N6 /ai/status 返回图谱状态", call("GET", "/ai/status", OPR), lambda d: d["healthy"] is True and d.get("graph", {}).get("connected") is True and d["graph"]["nodes"] == 71)
+    gq = ok("N7 图谱查询：1号空压机 + 排气温度高", call("POST", "/ai/graph/query", ADM, {"question": "1号空压机排气温度高是什么原因？", "deviceId": 1}),
+            lambda d: d["enabled"] is True and len(d["facts"]) >= 3 and len(d["docTitles"]) >= 1 and all(k in d["facts"][0] for k in ("subject", "relation", "object")))
+    check("N7 图谱查询结果包含设备类别/历史故障/关联文档/常用备件", any("属于设备类别" == f["relation"] for f in gq["facts"]) and any("历史故障" == f["relation"] for f in gq["facts"])
+          and any("参考文档" == f["relation"] for f in gq["facts"]) and any("常用备件" == f["relation"] for f in gq["facts"]) and "1号空压机" in gq["facts"][0]["subject"],
+          str(gq["facts"][:4]))
+    gq2 = call("POST", "/ai/graph/query", ADM, {"question": "2号离心泵轴承温度高", "deviceId": 9})
+    check("N8 图谱查询：2号离心泵返回自身图谱事实（不串设备）", gq2[0] == 200 and len(gq2[2]["facts"]) >= 1 and "2号离心泵" in gq2[2]["facts"][0]["subject"], str(gq2[2].get("facts", [])[:2]))
+    gq3 = call("POST", "/ai/graph/query", ADM, {"question": "完全不相关zzz问题"})
+    check("N9 图谱查询无命中时返回空事实不报错", gq3[0] == 200 and gq3[2]["facts"] == [], f"code={gq3[0]} facts={len(gq3[2].get('facts', [])) if gq3[2] else None}")
 
-# AI 服务 GraphRAG（force_extractive 跳过 LLM，秒级返回）：答案中包含【知识图谱关联（Neo4j）】段并带回 graph_facts / graph_docs
-req2 = urllib.request.Request("http://127.0.0.1:8000/ai/ask", data=json.dumps({"question": "1号空压机排气温度高是什么原因？", "device_id": 1, "force_extractive": True}, ensure_ascii=False).encode("utf-8"),
-                              method="POST", headers={"Content-Type": "application/json; charset=utf-8"})
-with urllib.request.urlopen(req2, timeout=90) as resp:
-    ra = json.loads(resp.read().decode("utf-8"))
-check("N10 GraphRAG：检索路由含知识图谱检索与图谱加权", any("知识图谱检索" in x for x in ra["route"]) and any("图谱加权" in x for x in ra["route"]), str(ra["route"]))
-check("N11 GraphRAG：回答与响应携带图谱事实与关联文档", len(ra.get("graph_facts") or []) >= 3 and len(ra.get("graph_docs") or []) >= 1 and "知识图谱关联" in ra["answer"],
-      f"facts={len(ra.get('graph_facts') or [])} docs={len(ra.get('graph_docs') or [])}")
-check("N12 GraphRAG：引用来源带 graphBoost 图谱加权（+0.06）", any((c.get("graphBoost") or 0) > 0 for c in ra["citations"]),
-      str([(c.get("title"), c.get("graphBoost")) for c in ra["citations"][:5]]))
-ok("N13 图谱接口参数校验：不存在的设备 ID 提问不崩溃", call("POST", "/ai/graph/query", ADM, {"question": "空压机异响", "deviceId": 99999}), lambda d: isinstance(d.get("facts"), list))
+    # AI 服务 GraphRAG（force_extractive 跳过 LLM，秒级返回）：答案中包含【知识图谱关联（Neo4j）】段并带回 graph_facts / graph_docs
+    req2 = urllib.request.Request("http://127.0.0.1:8000/ai/ask", data=json.dumps({"question": "1号空压机排气温度高是什么原因？", "device_id": 1, "force_extractive": True}, ensure_ascii=False).encode("utf-8"),
+                                  method="POST", headers={"Content-Type": "application/json; charset=utf-8"})
+    with urllib.request.urlopen(req2, timeout=90) as resp:
+        ra = json.loads(resp.read().decode("utf-8"))
+    check("N10 GraphRAG：检索路由含知识图谱检索与图谱加权", any("知识图谱检索" in x for x in ra["route"]) and any("图谱加权" in x for x in ra["route"]), str(ra["route"]))
+    check("N11 GraphRAG：回答与响应携带图谱事实与关联文档", len(ra.get("graph_facts") or []) >= 3 and len(ra.get("graph_docs") or []) >= 1 and "知识图谱关联" in ra["answer"],
+          f"facts={len(ra.get('graph_facts') or [])} docs={len(ra.get('graph_docs') or [])}")
+    check("N12 GraphRAG：引用来源带 graphBoost 图谱加权（+0.06）", any((c.get("graphBoost") or 0) > 0 for c in ra["citations"]),
+          str([(c.get("title"), c.get("graphBoost")) for c in ra["citations"][:5]]))
+    ok("N13 图谱接口参数校验：不存在的设备 ID 提问不崩溃", call("POST", "/ai/graph/query", ADM, {"question": "空压机异响", "deviceId": 99999}), lambda d: isinstance(d.get("facts"), list))
 
-# 检索消融模式（POST :8000/ai/kb/search 的可选 mode 参数，默认 hybrid 保持兼容）
-def _ai_kb_search(payload):
-    rq = urllib.request.Request("http://127.0.0.1:8000/ai/kb/search", data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                                method="POST", headers={"Content-Type": "application/json; charset=utf-8"})
-    with urllib.request.urlopen(rq, timeout=60) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    # 检索消融模式（POST :8000/ai/kb/search 的可选 mode 参数，默认 hybrid 保持兼容）
+    def _ai_kb_search(payload):
+        rq = urllib.request.Request("http://127.0.0.1:8000/ai/kb/search", data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                                    method="POST", headers={"Content-Type": "application/json; charset=utf-8"})
+        with urllib.request.urlopen(rq, timeout=60) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
-_sv = _ai_kb_search({"query": "空压机排气温度高怎么处理？", "top_k": 5, "mode": "vector"})
-check("N14 检索模式 vector：仅按向量分、无图谱加权", _sv.get("mode") == "vector" and len(_sv["results"]) == 5 and all((r.get("graphBoost") or 0) == 0 for r in _sv["results"])
-      and _sv["results"][0]["hybridScore"] == _sv["results"][0]["score"] and _sv["graphBoostTitles"] == [],
-      f"mode={_sv.get('mode')} top={_sv['results'][0]['hybridScore']}/{_sv['results'][0]['score']}")
-_sh = _ai_kb_search({"query": "空压机排气温度高怎么处理？", "top_k": 5})
-check("N15 检索模式默认值兼容：不传 mode 等价 hybrid，无 graphBoost", _sh.get("mode") == "hybrid" and len(_sh["results"]) == 5
-      and all((r.get("graphBoost") or 0) == 0 for r in _sh["results"]), f"mode={_sh.get('mode')}")
-_sg = _ai_kb_search({"query": "空压机排气温度高怎么处理？", "top_k": 5, "mode": "hybrid_graph"})
-check("N16 检索模式 hybrid_graph：图谱关联文档 +0.06 加权并返回 graphBoostTitles", _sg.get("mode") == "hybrid_graph" and len(_sg.get("graphBoostTitles") or []) >= 1
-      and any((r.get("graphBoost") or 0) == 0.06 for r in _sg["results"]) and any("GA160" in t for t in _sg["graphBoostTitles"]),
-      f"titles={_sg.get('graphBoostTitles')} boosts={[r.get('graphBoost') for r in _sg['results']]}")
-_si = _ai_kb_search({"query": "离心泵轴承过热", "top_k": 3, "mode": "invalid_mode"})
-check("N17 检索模式非法值回退 hybrid 不报错", _si.get("mode") == "hybrid" and len(_si["results"]) == 3, f"mode={_si.get('mode')}")
+    _sv = _ai_kb_search({"query": "空压机排气温度高怎么处理？", "top_k": 5, "mode": "vector"})
+    check("N14 检索模式 vector：仅按向量分、无图谱加权", _sv.get("mode") == "vector" and len(_sv["results"]) == 5 and all((r.get("graphBoost") or 0) == 0 for r in _sv["results"])
+          and _sv["results"][0]["hybridScore"] == _sv["results"][0]["score"] and _sv["graphBoostTitles"] == [],
+          f"mode={_sv.get('mode')} top={_sv['results'][0]['hybridScore']}/{_sv['results'][0]['score']}")
+    _sh = _ai_kb_search({"query": "空压机排气温度高怎么处理？", "top_k": 5})
+    check("N15 检索模式默认值兼容：不传 mode 等价 hybrid，无 graphBoost", _sh.get("mode") == "hybrid" and len(_sh["results"]) == 5
+          and all((r.get("graphBoost") or 0) == 0 for r in _sh["results"]), f"mode={_sh.get('mode')}")
+    _sg = _ai_kb_search({"query": "空压机排气温度高怎么处理？", "top_k": 5, "mode": "hybrid_graph"})
+    check("N16 检索模式 hybrid_graph：图谱关联文档 +0.06 加权并返回 graphBoostTitles", _sg.get("mode") == "hybrid_graph" and len(_sg.get("graphBoostTitles") or []) >= 1
+          and any((r.get("graphBoost") or 0) == 0.06 for r in _sg["results"]) and any("GA160" in t for t in _sg["graphBoostTitles"]),
+          f"titles={_sg.get('graphBoostTitles')} boosts={[r.get('graphBoost') for r in _sg['results']]}")
+    _si = _ai_kb_search({"query": "离心泵轴承过热", "top_k": 3, "mode": "invalid_mode"})
+    check("N17 检索模式非法值回退 hybrid 不报错", _si.get("mode") == "hybrid" and len(_si["results"]) == 3, f"mode={_si.get('mode')}")
+
+# =====================================================================
+print("\n========== O. 新增能力（满意度 / 智能派单 / 热力图 / SSE / 新预警规则 / 自动备份） ==========")
+
+# --- O1. 满意度评价闭环 ---
+os_order = ok("O1 上报满意度测试工单", new_order(title="满意度测试工单", dev=5), lambda d: d["status"] == "待派单")
+OSID = os_order["id"]
+err("O2 未归档工单不可评价满意度", call("POST", f"/work-orders/{OSID}/rate", OPR, {"score": 5}), 400)
+ok("O3 满意度测试单派单", call("POST", f"/work-orders/{OSID}/assign", DIS, {"assigneeId": 4}))
+ok("O3 满意度测试单接单", call("POST", f"/work-orders/{OSID}/accept", ENG2))
+ok("O3 满意度测试单完成维修", call("POST", f"/work-orders/{OSID}/complete", ENG2, {"repairResult": "更换油封复测正常", "repairHours": 1.2}))
+ok("O3 满意度测试单归档", call("POST", f"/work-orders/{OSID}/archive", DIS), lambda d: d["status"] == "已归档")
+err("O4 非上报人且非管理员评价被拒 403", call("POST", f"/work-orders/{OSID}/rate", ENG, {"score": 5}), 403)
+err("O5 评分 0 星越界被拒 400", call("POST", f"/work-orders/{OSID}/rate", OPR, {"score": 0}), 400)
+err("O5 评分 6 星越界被拒 400", call("POST", f"/work-orders/{OSID}/rate", OPR, {"score": 6}), 400)
+err("O5 缺少评分字段被拒 400", call("POST", f"/work-orders/{OSID}/rate", OPR, {"comment": "x"}), 400)
+ok("O6 上报人提交 4 星评价成功", call("POST", f"/work-orders/{OSID}/rate", OPR, {"score": 4, "comment": "响应迅速，测试好评"}),
+   lambda d: d.get("satisfactionScore") == 4 and d.get("satisfactionComment") == "响应迅速，测试好评" and bool(d.get("ratedAt")))
+err("O7 重复评价同一工单被拒", call("POST", f"/work-orders/{OSID}/rate", OPR, {"score": 5}), 400)
+ok("O8 工单操作日志记录 RATE 行为", call("GET", f"/work-orders/{OSID}", OPR), lambda d: any(l["action"] == "RATE" for l in d["logs"]))
+conn = db(); cur = conn.cursor()
+cur.execute("SELECT AVG(satisfaction_score), COUNT(satisfaction_score) FROM work_order WHERE status='已归档' AND satisfaction_score IS NOT NULL")
+avg_s, cnt_s = cur.fetchone()
+cur.execute("SELECT COUNT(*) FROM work_order WHERE status='已归档'"); arc_all = cur.fetchone()[0]
+cur.execute("SELECT AVG(satisfaction_score), COUNT(satisfaction_score) FROM work_order WHERE assignee_id=4 AND status='已归档' AND satisfaction_score IS NOT NULL")
+avg_e4, cnt_e4 = cur.fetchone()
+conn.close()
+ps = ok("O9 绩效接口返回满意度概览字段", call("GET", "/stats/performance", ADM), lambda d: "avgSatisfaction" in d["overview"] and "ratedCount" in d["overview"])
+ov = ps["overview"]
+e4 = [e for e in ps["engineers"] if e["userId"] == 4][0]
+check("O10 全局与工程师满意度均分/人数/评价率与 SQL 一致",
+      ov["ratedCount"] == cnt_s and abs(ov["avgSatisfaction"] - round(float(avg_s), 2)) < 0.011
+      and abs(ov["satisfactionRate"] - round(cnt_s * 100.0 / max(1, arc_all), 1)) < 0.11
+      and e4["ratedCount"] == cnt_e4 and abs(e4["avgSatisfaction"] - round(float(avg_e4 or 0), 2)) < 0.011,
+      f"overview={ov['avgSatisfaction']}/{ov['ratedCount']} db={avg_s}/{cnt_s} e4={e4['avgSatisfaction']}/{e4['ratedCount']} db={avg_e4}/{cnt_e4}")
+
+# --- O2. 智能派单推荐与一键派单 ---
+od = ok("O11 新建待派单工单用于智能派单", new_order(title="智能派单测试工单", dev=5, faultType="密封泄漏"), lambda d: d["status"] == "待派单")
+ODID = od["id"]
+rec = ok("O12 智能派单推荐返回候选人、策略与最高分人选", call("GET", f"/work-orders/{ODID}/dispatch-recommend", DIS),
+         lambda d: len(d.get("candidates") or []) >= 2 and d.get("best") and d.get("strategy") and all("reasons" in c and "score" in c for c in d["candidates"]))
+cands = rec["candidates"]
+check("O13 候选人按综合得分降序且 rank 连续递增",
+      [c["score"] for c in cands] == sorted([c["score"] for c in cands], reverse=True) and [c["rank"] for c in cands] == list(range(1, len(cands) + 1)),
+      str([(c["userId"], c["score"], c["rank"]) for c in cands]))
+check("O14 best 与第一名候选人一致", rec["best"]["userId"] == cands[0]["userId"])
+err("O15 操作工无权获取派单推荐 403", call("GET", f"/work-orders/{ODID}/dispatch-recommend", OPR), 403)
+ok("O16 一键智能派单自动派给最优工程师并进入待接单", call("POST", f"/work-orders/{ODID}/auto-assign", DIS),
+   lambda d: d["status"] == "待接单" and d["assigneeId"] == rec["best"]["userId"])
+err("O17 非待派单状态重复一键派单被拒", call("POST", f"/work-orders/{ODID}/auto-assign", DIS), 400)
+
+# --- O3. 故障热力图 ---
+dash_hm = ok("O18 看板包含故障热力图数据", call("GET", "/dashboard/summary", ADM),
+             lambda d: isinstance(d.get("faultHeatmap"), dict) and len(d["faultHeatmap"].get("months") or []) == 6 and len(d["faultHeatmap"].get("categories") or []) >= 1)
+hm = dash_hm["faultHeatmap"]
+check("O19 热力图三元组索引与计数值合法且合计大于 0",
+      all(isinstance(x, list) and len(x) == 3 and 0 <= x[0] < len(hm["categories"]) and 0 <= x[1] < len(hm["months"]) and x[2] >= 0 for x in hm["data"])
+      and sum(x[2] for x in hm["data"]) > 0,
+      f"points={len(hm['data'])} sum={sum(x[2] for x in hm['data'])}")
+
+# --- O4. run_hours 与 fault_freq 预警规则 ---
+td_rh = ok("O20 新增临时设备 T-ALT-RH 用于运行时长/故障频次规则测试",
+           call("POST", "/devices", ADM, {"deviceNo": "T-ALT-RH", "name": "测试运行时长设备", "categoryId": 1, "status": "正常"}), lambda d: d["id"])
+RHID = td_rh["id"]
+conn = db(); cur = conn.cursor()
+cur.execute("UPDATE device SET run_hours=21000 WHERE id=%s", (RHID,))
+conn.close()
+call("POST", "/alerts/evaluate", ADM)
+conn = db(); cur = conn.cursor()
+cur.execute("SELECT level, metric_value FROM alert_record WHERE device_id=%s AND rule_code='RUN_HOURS_HIGH' AND status='未处理'", (RHID,))
+rh_rows = cur.fetchall()
+check("O21 累计运行时长 21000h 触发 RUN_HOURS_HIGH 严重预警", len(rh_rows) == 1 and rh_rows[0][0] == "严重" and float(rh_rows[0][1]) == 21000, str(rh_rows))
+cur.execute("UPDATE device SET run_hours=0 WHERE id=%s", (RHID,))
+cur.execute("DELETE FROM alert_record WHERE device_id=%s AND rule_code='RUN_HOURS_HIGH'", (RHID,))
+for i in range(13):
+    cur.execute("INSERT INTO work_order(order_no, title, description, device_id, fault_type, urgency, status, reporter_id, created_at, updated_at) "
+                "VALUES(%s,'频次测试','测试',%s,'异响漏油','中','已归档',5,NOW(),NOW())", (f"WOFQ{RHID}{i:03d}", RHID))
+conn.close()
+call("POST", "/alerts/evaluate", ADM)
+conn = db(); cur = conn.cursor()
+cur.execute("SELECT level, metric_value FROM alert_record WHERE device_id=%s AND rule_code='FAULT_FREQ_30D' AND status='未处理'", (RHID,))
+ff_rows = cur.fetchall()
+check("O22 30 天内 13 次非取消工单触发 FAULT_FREQ_30D 严重预警", len(ff_rows) == 1 and ff_rows[0][0] == "严重" and float(ff_rows[0][1]) == 13, str(ff_rows))
+# 清理 O4 数据，避免影响后续统计
+cur.execute("DELETE FROM alert_record WHERE device_id=%s", (RHID,))
+cur.execute("DELETE FROM work_order WHERE device_id=%s", (RHID,))
+cur.execute("DELETE FROM device_metric WHERE device_id=%s", (RHID,))
+cur.execute("DELETE FROM device WHERE id=%s", (RHID,))
+conn.close()
+
+# --- O5. AI SSE 流式问答与落库 ---
+sse_events = []
+q_stream = "1号空压机排气温度高的排查思路？" + uuid.uuid4().hex[:8]
+req_s = urllib.request.Request(BASE + "/api/ai/ask/stream", data=json.dumps({"question": q_stream, "deviceId": 1}, ensure_ascii=False).encode("utf-8"),
+                               method="POST", headers={"Content-Type": "application/json; charset=utf-8", "Accept": "text/event-stream", "Authorization": "Bearer " + OPR})
+with urllib.request.urlopen(req_s, timeout=180) as resp:
+    check("O23 SSE 接口返回 text/event-stream 流式响应", "text/event-stream" in resp.headers.get("Content-Type", ""), resp.headers.get("Content-Type", ""))
+    sbuf = ""
+    for raw_chunk in resp:
+        sbuf += raw_chunk.decode("utf-8").replace("\r\n", "\n")
+        while "\n\n" in sbuf:
+            sblk, sbuf = sbuf.split("\n\n", 1)
+            for ln in sblk.split("\n"):
+                if ln.startswith("data:"):
+                    try:
+                        sse_events.append(json.loads(ln[5:].strip()))
+                    except Exception:
+                        pass
+etypes = {}
+for ev in sse_events:
+    etypes[ev.get("type")] = etypes.get(ev.get("type"), 0) + 1
+check("O24 SSE 事件流包含 meta、多段 delta、done 与 saved",
+      etypes.get("meta") == 1 and etypes.get("delta", 0) >= 2 and etypes.get("done") == 1 and etypes.get("saved") == 1, str(etypes))
+done_ev = next((e for e in sse_events if e.get("type") == "done"), {})
+saved_ev = next((e for e in sse_events if e.get("type") == "saved"), {})
+sconv = saved_ev.get("conversationId")
+smsgs = ok("O25 流式回答已落库到会话消息（user+assistant）", call("GET", f"/ai/conversations/{sconv}/messages", OPR),
+           lambda d: len(d) == 2 and d[0]["role"] == "user" and d[1]["role"] == "assistant" and d[1]["content"] == done_ev.get("answer"))
+# 无 Token 访问 SSE 接口被拒绝（项目约定鉴权失败返回业务码 401）
+err("O26 未登录访问流式接口被拒绝", call("POST", "/ai/ask/stream", None, {"question": "x"}), 401)
+
+# --- O6. 定期数据库备份 ---
+bl0 = ok("O27 备份配置与文件列表接口可用（含 cron 与保留策略）", call("GET", "/system/backups", DIS),
+         lambda d: bool(d.get("config", {}).get("cron")) and isinstance(d.get("files"), list) and "retention" in d["config"])
+bk = ok("O28 管理员手动触发立即备份成功", call("POST", "/system/backup", ADM, {}, timeout=180),
+        lambda d: d.get("sizeBytes", 0) > 10000 and d.get("mode") in ("mysqldump", "jdbc-logical") and d.get("fileName", "").endswith(".sql"))
+bl1 = call("GET", "/system/backups", ADM)[2]
+check("O29 新备份文件出现在备份列表中且配置目录非空", any(f["fileName"] == bk["fileName"] for f in bl1["files"]) and bool(bl1["config"]["dir"]),
+      f"total={bl1['total']} new={bk.get('fileName')} mode={bk.get('mode')}")
+err("O30 操作工无权手动执行数据库备份 403", call("POST", "/system/backup", OPR, {}), 403)
+err("O30 调度员无权手动执行数据库备份 403", call("POST", "/system/backup", DIS, {}), 403)
+err("O30 操作工无权查看数据库备份列表 403", call("GET", "/system/backups", OPR), 403)
 
 # =====================================================================
 # 清理：恢复工单/日志/备件消耗到测试前状态，恢复库存，删除测试用户与上传文件
 print("\n========== 清理测试数据 ==========")
 conn = db(); cur = conn.cursor()
+cur.execute("DELETE FROM work_order_log WHERE order_id IN (SELECT id FROM work_order WHERE order_no LIKE 'WOFQ%')")
+cur.execute("DELETE FROM work_order WHERE order_no LIKE 'WOFQ%'")
 cur.execute("DELETE FROM alert_record WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
 cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
 cur.execute("DELETE FROM device WHERE device_no LIKE 'T-ALT-%'")
@@ -763,7 +908,7 @@ if up:
 # =====================================================================
 print("\n========== 汇总 ==========")
 fails = [r for r in RESULTS if not r[0]]
-print(f"共 {len(RESULTS)} 项，通过 {len(RESULTS) - len(fails)}，失败 {len(fails)}")
+print(f"共执行 {len(RESULTS)} 项，通过 {len(RESULTS) - len(fails)}，失败 {len(fails)}" + (f"（另跳过 Neo4j 专项 {SKIPPED_COUNT} 项）" if SKIPPED_COUNT else ""))
 for _, name, detail in fails:
     print("  FAIL:", name, "--", detail)
 sys.exit(1 if fails else 0)

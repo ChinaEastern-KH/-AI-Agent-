@@ -5,7 +5,13 @@ backend/uploads/
 frontend/node_modules/
 frontend/dist/
 ai-service/data/vectors.json
+ai-service/data/milvus_aiops.db/
 ai-service/.env
+ai-service/.env.bak*
+backend/backups/
+backend/config/
+*.p12
+*.jks
 __pycache__/
 *.pyc
 

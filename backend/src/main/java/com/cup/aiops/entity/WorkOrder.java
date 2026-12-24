@@ -33,6 +33,9 @@ public class WorkOrder {
     private String repairResult;
     private BigDecimal repairHours;
     private String cancelReason;
+    private Integer satisfactionScore;
+    private String satisfactionComment;
+    private LocalDateTime ratedAt;
     private LocalDateTime updatedAt;
 
     @TableField(exist = false)

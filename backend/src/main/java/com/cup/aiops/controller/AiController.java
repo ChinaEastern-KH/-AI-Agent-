@@ -25,6 +25,27 @@ public class AiController {
         return Result.ok(aiService.ask(req));
     }
 
+    // 不设置 produces 限制，保证未登录(401)/参数校验(400)等异常仍可按全局异常处理器输出 JSON
+    @PostMapping("/ask/stream")
+    public org.springframework.http.ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody> askStream(
+            @Valid @RequestBody AiAskRequest req) {
+        Long uid = com.cup.aiops.common.AuthContext.userId();
+        boolean isAdmin = com.cup.aiops.common.AuthContext.get() != null
+                && com.cup.aiops.common.AuthContext.get().hasRole("ADMIN");
+        org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody body = out -> {
+            try {
+                aiService.askStream(req, uid, isAdmin, out);
+            } catch (Exception e) {
+                // 错误尽量通过 SSE error 事件返回，避免连接直接断开无提示
+            }
+        };
+        return org.springframework.http.ResponseEntity.ok()
+                .header("Cache-Control", "no-cache")
+                .header("X-Accel-Buffering", "no")
+                .contentType(org.springframework.http.MediaType.parseMediaType("text/event-stream;charset=UTF-8"))
+                .body(body);
+    }
+
     @GetMapping("/conversations")
     public Result<List<AiConversation>> conversations() {
         return Result.ok(aiService.conversations());

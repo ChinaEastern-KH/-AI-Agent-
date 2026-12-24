@@ -1,0 +1,14 @@
+# HTTPS 启用配置（开题报告 2.1 技术指标：JWT + HTTPS）
+# 启用方式：启动时追加 --spring.profiles.active=https 或设置环境变量 SPRING_PROFILES_ACTIVE=https
+# 自签名证书生成示例（JDK 自带 keytool）：
+#   keytool -genkeypair -alias aiops -keyalg RSA -keysize 2048 -validity 3650 ^
+#     -storetype PKCS12 -keystore config/keystore.p12 -storepass changeit ^
+#     -dname "CN=localhost, OU=SoftwareEngineering, O=CUP, L=Beijing, ST=Beijing, C=CN"
+server:
+  port: ${HTTPS_PORT:8443}
+  ssl:
+    enabled: true
+    key-store: ${SSL_KEY_STORE:./config/keystore.p12}
+    key-store-password: ${SSL_KEY_STORE_PASSWORD:changeit}
+    key-store-type: ${SSL_KEY_STORE_TYPE:PKCS12}
+    key-alias: ${SSL_KEY_ALIAS:aiops}

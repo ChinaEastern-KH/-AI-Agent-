@@ -41,6 +41,11 @@
       </div>
     </div>
 
+    <div class="panel">
+      <h3 class="panel-title">设备故障热力图（设备类别 × 近 6 个月上报工单量）</h3>
+      <div ref="heatmapChart" class="chart" style="height: 280px"></div>
+    </div>
+
     <div class="grid-2">
       <div class="panel">
         <h3 class="panel-title">最近工单</h3>
@@ -102,6 +107,7 @@ const statusChart = ref()
 const trendChart = ref()
 const categoryChart = ref()
 const faultChart = ref()
+const heatmapChart = ref()
 let charts = []
 let resizeHandler = null
 
@@ -182,6 +188,32 @@ function renderCharts() {
     }]
   })
   charts.push(c4)
+
+  if (heatmapChart.value) {
+    const hm = summary.faultHeatmap || { categories: [], months: [], data: [] }
+    const maxVal = Math.max(1, ...(hm.data || []).map((d) => Number(d[2] || 0)))
+    const c5 = echarts.init(heatmapChart.value)
+    c5.setOption({
+      tooltip: {
+        position: 'top',
+        formatter: (p) => `${hm.categories[p.data[0]]}<br/>${hm.months[p.data[1]]}：故障工单 <b>${p.data[2]}</b> 单`
+      },
+      grid: { left: 110, right: 60, top: 20, bottom: 60 },
+      xAxis: { type: 'category', data: hm.months, splitArea: { show: true } },
+      yAxis: { type: 'category', data: hm.categories, splitArea: { show: true }, axisLabel: { fontSize: 12 } },
+      visualMap: {
+        min: 0, max: maxVal, calculable: true, orient: 'vertical', right: 8, top: 'center',
+        inRange: { color: ['#fdf6ec', '#f3c78b', '#d96b3b', '#8c1d25'] }
+      },
+      series: [{
+        name: '故障工单数', type: 'heatmap',
+        data: hm.data || [],
+        label: { show: true, fontSize: 11 },
+        emphasis: { itemStyle: { shadowBlur: 8, shadowColor: 'rgba(0,0,0,0.25)' } }
+      }]
+    })
+    charts.push(c5)
+  }
 }
 
 async function load() {

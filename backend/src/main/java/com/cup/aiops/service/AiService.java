@@ -65,14 +65,26 @@ public class AiService {
             }
         }
 
+        boolean isAdmin = AuthContext.get() != null && AuthContext.get().hasRole("ADMIN");
+        Map<String, Object> saved = persistExchange(uid, isAdmin, question, req.getConversationId(), aiResp, cached);
+        Map<String, Object> result = new LinkedHashMap<>(aiResp);
+        result.put("citations", aiResp.getOrDefault("citations", new ArrayList<>()));
+        result.put("conversationId", saved.get("conversationId"));
+        result.put("messageId", saved.get("messageId"));
+        result.put("cached", saved.get("cached"));
+        return result;
+    }
+
+    private Map<String, Object> persistExchange(Long uid, boolean isAdmin, String question, Long conversationId,
+                                                Map<String, Object> aiResp, boolean cached) {
         LocalDateTime now = LocalDateTime.now();
         AiConversation conv;
-        if (req.getConversationId() != null) {
-            conv = conversationMapper.selectById(req.getConversationId());
+        if (conversationId != null) {
+            conv = conversationMapper.selectById(conversationId);
             if (conv == null) {
                 throw new BusinessException("会话不存在");
             }
-            if (!conv.getUserId().equals(uid) && !AuthContext.get().hasRole("ADMIN")) {
+            if (!conv.getUserId().equals(uid) && !isAdmin) {
                 throw new BusinessException(403, "无权在该会话中提问");
             }
             conv.setUpdatedAt(now);
@@ -122,12 +134,155 @@ public class AiService {
         assistant.setCreatedAt(LocalDateTime.now());
         messageMapper.insert(assistant);
 
-        Map<String, Object> result = new LinkedHashMap<>(aiResp);
-        result.put("citations", citations);
-        result.put("conversationId", conv.getId());
-        result.put("messageId", assistant.getId());
-        result.put("cached", cached);
-        return result;
+        Map<String, Object> saved = new LinkedHashMap<>();
+        saved.put("conversationId", conv.getId());
+        saved.put("messageId", assistant.getId());
+        saved.put("cached", cached);
+        return saved;
+    }
+
+    /**
+     * AI 流式问答代理：优先命中 Redis 缓存（本地分片打字机输出），否则透传 AI 服务 SSE token 流；
+     * 流结束后将完整问答落库并发送 type=saved 事件回传 conversationId / messageId。
+     */
+    public void askStream(AiAskRequest req, Long uid, boolean isAdmin, java.io.OutputStream out) {
+        String question = req.getQuestion().trim();
+        int topK = req.getTopK() == null ? 5 : req.getTopK();
+        String cacheKey = "ai:ask:" + DigestUtils.md5DigestAsHex((question + "|" + req.getDeviceId()).getBytes(StandardCharsets.UTF_8));
+        long start = System.currentTimeMillis();
+
+        // 提前校验会话归属，避免流结束后才因越权失败
+        if (req.getConversationId() != null) {
+            AiConversation conv = conversationMapper.selectById(req.getConversationId());
+            if (conv == null) throw new BusinessException("会话不存在");
+            if (!conv.getUserId().equals(uid) && !isAdmin) throw new BusinessException(403, "无权在该会话中提问");
+        }
+
+        Map<String, Object> cachedResp = null;
+        if (!Boolean.TRUE.equals(req.getForceExtractive())) {
+            try {
+                String cachedJson = redisTemplate.opsForValue().get(cacheKey);
+                if (cachedJson != null) {
+                    cachedResp = objectMapper.readValue(cachedJson, new TypeReference<Map<String, Object>>() {});
+                }
+            } catch (Exception e) {
+                log.warn("读取 AI 流式缓存失败：{}", e.getMessage());
+            }
+        }
+
+        if (cachedResp != null) {
+            String answer = String.valueOf(cachedResp.getOrDefault("answer", ""));
+            Map<String, Object> meta = new LinkedHashMap<>(cachedResp);
+            meta.remove("answer");
+            meta.put("type", "meta");
+            writeSse(out, meta);
+            for (int i = 0; i < answer.length(); i += 12) {
+                Map<String, Object> d = new HashMap<>();
+                d.put("type", "delta");
+                d.put("delta", answer.substring(i, Math.min(i + 12, answer.length())));
+                writeSse(out, d);
+                try { Thread.sleep(12); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            }
+            Map<String, Object> done = new LinkedHashMap<>(cachedResp);
+            done.put("type", "done");
+            done.put("cached", true);
+            done.put("duration_ms", System.currentTimeMillis() - start);
+            writeSse(out, done);
+            Map<String, Object> saved = persistExchange(uid, isAdmin, question, req.getConversationId(), cachedResp, true);
+            saved.put("type", "saved");
+            writeSse(out, saved);
+            return;
+        }
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("question", question);
+        body.put("device_id", req.getDeviceId());
+        body.put("top_k", topK);
+        body.put("force_extractive", Boolean.TRUE.equals(req.getForceExtractive()));
+
+        Map<String, Object> doneData = null;
+        java.net.HttpURLConnection conn = null;
+        try {
+            conn = aiGateway.openAskStream(body, 180000);
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                StringBuilder eventData = new StringBuilder();
+                while ((line = reader.readLine()) != null) {
+                    if (line.isEmpty()) {
+                        if (eventData.length() > 0) {
+                            try {
+                                Map<String, Object> obj = objectMapper.readValue(eventData.toString(),
+                                        new TypeReference<Map<String, Object>>() {});
+                                if ("done".equals(obj.get("type"))) doneData = obj;
+                            } catch (Exception ignored) {
+                            }
+                            eventData.setLength(0);
+                        }
+                        out.write('\n');
+                        out.flush();
+                    } else if (line.startsWith("data:")) {
+                        if (eventData.length() > 0) eventData.append('\n');
+                        eventData.append(line.substring(5).trim());
+                        out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+                out.flush();
+            }
+        } catch (BusinessException e) {
+            Map<String, Object> err = new LinkedHashMap<>();
+            err.put("type", "error");
+            err.put("message", e.getMessage());
+            writeSse(out, err);
+            return;
+        } catch (Exception e) {
+            log.warn("读取 AI SSE 流异常：{}", e.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+
+        Map<String, Object> aiResp;
+        boolean cachedFlag = false;
+        if (doneData != null && doneData.get("answer") != null && !String.valueOf(doneData.get("answer")).isEmpty()) {
+            aiResp = new LinkedHashMap<>(doneData);
+            aiResp.remove("type");
+        } else {
+            // 流式中断/空结果兜底：回退非流式调用，仍按流式事件格式返回，保证前端不丢消息
+            aiResp = aiGateway.ask(question, req.getDeviceId(), topK);
+            String answer = String.valueOf(aiResp.getOrDefault("answer", ""));
+            Map<String, Object> meta = new LinkedHashMap<>(aiResp);
+            meta.remove("answer");
+            meta.put("type", "meta");
+            writeSse(out, meta);
+            for (int i = 0; i < answer.length(); i += 20) {
+                Map<String, Object> d = new HashMap<>();
+                d.put("type", "delta");
+                d.put("delta", answer.substring(i, Math.min(i + 20, answer.length())));
+                writeSse(out, d);
+            }
+            Map<String, Object> done = new LinkedHashMap<>(aiResp);
+            done.put("type", "done");
+            writeSse(out, done);
+        }
+
+        try {
+            redisTemplate.opsForValue().set(cacheKey, objectMapper.writeValueAsString(aiResp), Duration.ofMinutes(10));
+        } catch (Exception e) {
+            log.warn("写入 AI 缓存失败：{}", e.getMessage());
+        }
+        Map<String, Object> saved = persistExchange(uid, isAdmin, question, req.getConversationId(), aiResp, cachedFlag);
+        saved.put("type", "saved");
+        writeSse(out, saved);
+    }
+
+    private void writeSse(java.io.OutputStream out, Map<String, Object> data) {
+        try {
+            String json = objectMapper.writeValueAsString(data);
+            out.write(("data: " + json + "\n\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        } catch (Exception e) {
+            log.warn("SSE 写出失败：{}", e.getMessage());
+        }
     }
 
     public List<AiConversation> conversations() {

@@ -21,6 +21,7 @@ class GenerationResult:
     answer: str
     citations: List[Dict[str, Any]]
     mode: str
+    reflected: bool = False
 
 
 def _metric_flag(metric: Dict[str, Any]) -> str:
@@ -122,12 +123,47 @@ def _extract_sections(chunks: List[Dict[str, Any]]):
     return causes[:4], steps[:4], suggestions[:4], safety[:3]
 
 
+def _strip_invalid_refs(text: str, max_index: int) -> str:
+    """剔除模型编造的超出检索结果范围的 [n] 引用（防止伪造引用编号）。"""
+    def _rep(m):
+        n = int(m.group(1))
+        return m.group(0) if 1 <= n <= max_index else ""
+    return re.sub(r"\[(\d+)\]", _rep, text)
+
+
+def validate_draft(text: str, citations: List[Dict[str, Any]]) -> List[str]:
+    """对初稿进行结构与引用真实性校验，返回发现的问题列表（空列表表示通过）。"""
+    issues: List[str] = []
+    if not text or len(text.strip()) < 20:
+        return ["回答内容为空或过短"]
+    max_idx = len(citations)
+    for m in re.finditer(r"\[(\d+)\]", text):
+        n = int(m.group(1))
+        if n < 1 or (max_idx > 0 and n > max_idx):
+            issues.append(f"引用了不存在的资料编号 [{n}]（有效编号 1~{max_idx}）")
+            break
+    # 明确的资料不足拒答属于合规行为，不强制四段式
+    refusal = any(k in text for k in ("资料不足", "资料中没有", "无法从现有资料", "知识库中未找到", "不足以判断"))
+    if citations and not refusal:
+        missing = []
+        for key, label in (("故障原因", "故障原因分析"), ("排查", "排查步骤"), ("维修建议", "维修建议"), ("安全", "安全提示")):
+            if key not in text:
+                missing.append(label)
+        if len(missing) >= 2:
+            issues.append("缺少必要的诊断段落：" + "、".join(missing))
+        if not re.search(r"\[\d+\]", text):
+            issues.append("正文缺少 [n] 形式的引用来源标注")
+    return issues
+
+
 def _postprocess_llm_text(text: str, citations: List[Dict[str, Any]]) -> str:
-    """整理大模型输出：去掉 Markdown 标记；若模型未按要求标注 [n]，在末尾补上参考来源，保证引用可溯源。"""
+    """整理大模型输出：去掉 Markdown 标记、剔除伪造引用编号；若模型未标注 [n] 则在末尾补上参考来源。"""
     text = (text or "").strip()
     # Markdown 标题 -> 【标题】，去掉加粗/行内代码符号，保证与抽取式输出风格一致
     text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*(.+?)\s*#*\s*$", lambda m: f"【{m.group(1).strip()}】", text)
     text = text.replace("**", "").replace("__", "").replace("`", "")
+    if citations:
+        text = _strip_invalid_refs(text, len(citations))
     if not re.search(r"\[\d+\]", text):
         lines = ["", "", "参考来源："]
         for c in citations[:5]:
@@ -218,6 +254,29 @@ class ReflectionGenerationAgent:
         )
         return "\n".join(out)
 
+    def reflect_if_needed(self, question: str, rewrite: RewriteResult, retrieval: RetrievalResult,
+                          draft: str, citations: List[Dict[str, Any]]) -> tuple[str, bool]:
+        """反思闭环：校验初稿的段落结构与引用编号；不通过时带问题清单回炉修正一次。"""
+        issues = validate_draft(draft, citations)
+        if not issues:
+            return draft, False
+        llm = get_llm()
+        user_input = self.build_llm_input(question, rewrite, retrieval)
+        repair_input = (
+            f"{user_input}\n\n【上一版草稿（审核未通过，请修正）】\n{draft}\n\n"
+            f"【审核发现的问题】\n" + "\n".join(f"- {i}" for i in issues)
+            + f"\n请重新输出修正后的完整回答。正文引用编号必须且只能是 [1]~[{len(citations)}]，"
+              "对应上方【知识片段】的顺序编号，不得编造编号。"
+        )
+        revised = llm.complete_with_prompt(llm.system_prompt, repair_input)
+        if revised:
+            before_cnt = len(issues)
+            after_cnt = len(validate_draft(revised, citations))
+            if after_cnt <= before_cnt and len(revised.strip()) >= 20:
+                logger.info("反思修正完成：问题数 %d -> %d", before_cnt, after_cnt)
+                return revised, True
+        return draft, False
+
     def generate(self, question: str, rewrite: RewriteResult, retrieval: RetrievalResult) -> GenerationResult:
         citations = _build_citations(retrieval.chunks)
         llm = get_llm()
@@ -225,7 +284,11 @@ class ReflectionGenerationAgent:
             user_input = self.build_llm_input(question, rewrite, retrieval)
             text = llm.complete(user_input)
             if text:
-                return GenerationResult(answer=_postprocess_llm_text(text, citations), citations=citations, mode=llm.mode)
+                text, reflected = self.reflect_if_needed(question, rewrite, retrieval, text, citations)
+                return GenerationResult(
+                    answer=_postprocess_llm_text(text, citations), citations=citations,
+                    mode=llm.mode + ("+反思修正" if reflected else ""), reflected=reflected,
+                )
             mode = "extractive-fallback（LLM 调用失败）"
         else:
             mode = "extractive-fallback（未配置 LLM_API_KEY）"

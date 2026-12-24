@@ -109,7 +109,7 @@ def main():
          lambda: request("GET", API + "/devices/1", token=token)),
         ("工单分页列表", "GET /api/work-orders?page=1&size=10", 10, 300,
          lambda: request("GET", API + "/work-orders?page=1&size=10", token=token)),
-        ("预警规则评估（幂等写事务）", "POST /api/alerts/evaluate（15 规则 × 当前全量设备 + 去重防风暴）", 2, 20,
+        ("预警规则评估（幂等写事务）", "POST /api/alerts/evaluate（17 规则 × 当前全量设备 + 去重防风暴）", 2, 20,
          lambda: request("POST", API + "/alerts/evaluate", {}, token=token)),
         ("预警汇总统计", "GET /api/alerts/summary", 10, 200,
          lambda: request("GET", API + "/alerts/summary", token=token)),
@@ -122,8 +122,64 @@ def main():
         ("AI 抽取式问答全链路", "POST :8000/ai/ask（force_extractive，跳过 LLM）", 3, 12,
          lambda: request("POST", AI + "/ai/ask", {"question": "1号空压机排气温度高是什么原因？", "device_id": 1, "force_extractive": True}, timeout=180)),
     ]
+    # 开题指标专项：≥50 并发节点访问读接口
+    scenarios.extend([
+        ("50 并发看板汇总", "50 并发节点同时读取 GET /api/dashboard/summary", 50, 500,
+         lambda: request("GET", API + "/dashboard/summary", token=token)),
+        ("50 并发设备分页", "50 并发节点同时读取 GET /api/devices", 50, 500,
+         lambda: request("GET", API + "/devices?page=1&size=10", token=token)),
+        ("50 并发工单查询", "50 并发节点同时读取 GET /api/work-orders", 50, 500,
+         lambda: request("GET", API + "/work-orders?page=1&size=10", token=token)),
+    ])
     for name, desc, conc, total, fn in scenarios:
         results.append(run_scenario(name, desc, conc, total, fn))
+
+    # 开题指标专项：移动端故障上报并发写入（目标写入延迟 ≤ 1s，测试后清理测试工单）
+    opr_token = login("operator")
+    created_nos = []
+    write_lat = []
+
+    def mobile_write(i):
+        body = {"deviceId": 6, "title": f"移动端并发写入压测-{i}", "description": "压测自动创建，测后清理",
+                "faultType": "异响漏油", "urgency": "中"}
+        ms, ok = request("POST", API + "/work-orders", body, token=opr_token, timeout=60)
+        return ms, ok
+
+    print("\n移动端并发故障上报写入（50 并发，目标 ≤1000ms）：")
+    t0 = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=50) as ex:
+        for ms, ok in ex.map(mobile_write, range(50)):
+            write_lat.append((ms, ok))
+    wall_w = time.perf_counter() - t0
+    w_ms = sorted(m for m, _ in write_lat)
+    w_err = sum(1 for _, ok in write_lat if not ok)
+    within_1s = sum(1 for m in w_ms if m <= 1000.0)
+    # 统计本次创建的压测工单号（唯一性校验）
+    import pymysql
+    conn = pymysql.connect(host="127.0.0.1", port=int(os.getenv("DB_PORT", "3307")), user="root",
+                           password=os.getenv("DB_PASSWORD", ""), database="ai_ops", charset="utf8mb4", autocommit=True)
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, order_no FROM work_order WHERE title LIKE '移动端并发写入压测-%%'")
+        rows = cur.fetchall()
+        ids = [r[0] for r in rows]
+        nos = [r[1] for r in rows]
+        if ids:
+            ph = ",".join(["%s"] * len(ids))
+            cur.execute(f"DELETE FROM work_order_log WHERE order_id IN ({ph})", ids)
+            cur.execute(f"DELETE FROM work_order WHERE id IN ({ph})", ids)
+    conn.close()
+    unique_ok = len(nos) == len(set(nos)) == 50
+    w_res = {
+        "name": "移动端并发故障上报写入", "concurrency": 50, "requests": 50, "errors": w_err,
+        "wallSeconds": round(wall_w, 3), "avgMs": round(sum(w_ms) / len(w_ms), 1),
+        "p50Ms": round(percentile(w_ms, 50), 1), "p95Ms": round(percentile(w_ms, 95), 1),
+        "p99Ms": round(percentile(w_ms, 99), 1), "maxMs": round(w_ms[-1], 1),
+        "within1sCount": within_1s, "within1sRate": round(within_1s * 100.0 / 50, 1),
+        "uniqueOrderNoOk": unique_ok, "cleanedOrders": len(ids),
+    }
+    results.append(w_res)
+    print(f"| 移动端并发写入 | 50 | 50 | {round(50 / wall_w, 1)} | {w_res['avgMs']} | {w_res['p50Ms']} | {w_res['p95Ms']} | {w_res['p99Ms']} | {w_res['maxMs']} | {w_err} |")
+    print(f"写入 ≤1s 占比：{w_res['within1sRate']}%（{within_1s}/50），最大延迟 {w_res['maxMs']} ms；工单号唯一性 {'OK' if unique_ok else 'FAIL'}（{len(nos)}/50）；已清理测试工单 {len(ids)} 张")
 
     out = {
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -137,7 +193,10 @@ def main():
     print(f"\n结果已写入 {out_path}")
     total_err = sum(r["errors"] for r in results)
     print(f"合计 {sum(r['requests'] for r in results)} 次请求，错误 {total_err} 次")
-    return 0 if total_err == 0 else 1
+    write_res = results[-1]
+    write_ok = write_res.get("within1sRate", 100) >= 95.0 and write_res.get("uniqueOrderNoOk", True)
+    print(f"开题性能指标核验：50 并发读错误数检查见上表；移动端并发写入 ≤1s 达标率 {write_res.get('within1sRate')}%（{'达标' if write_ok else '未达标'}）")
+    return 0 if total_err == 0 and write_ok else 1
 
 
 if __name__ == "__main__":

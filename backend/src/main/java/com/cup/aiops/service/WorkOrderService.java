@@ -35,6 +35,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -53,6 +54,7 @@ public class WorkOrderService {
     private final SparePartMapper sparePartMapper;
     private final SysUserMapper userMapper;
     private final DashboardService dashboardService;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     public PageResult<WorkOrder> page(String status, Long deviceId, String keyword, Long assigneeId,
                                       Long reporterId, String urgency, long page, long size) {
@@ -132,15 +134,27 @@ public class WorkOrderService {
         return order;
     }
 
-    private String nextOrderNo(LocalDateTime now) {
-        String prefix = "WO" + now.format(DateTimeFormatter.ofPattern("yyyyMMdd"));
-        Long cnt = workOrderMapper.selectCount(new LambdaQueryWrapper<WorkOrder>().likeRight(WorkOrder::getOrderNo, prefix));
-        int seq = cnt.intValue() + 1;
-        String candidate;
-        do {
-            candidate = prefix + String.format("%03d", seq++);
-        } while (workOrderMapper.selectCount(new LambdaQueryWrapper<WorkOrder>().eq(WorkOrder::getOrderNo, candidate)) > 0);
-        return candidate;
+    /**
+     * 原子分配当天唯一工单号（非事务方法，须在开启业务事务前由 Controller 调用）：
+     * 通过 biz_sequence 计数器行在自动提交下原子自增并立即提交释放行锁，
+     * 行锁只覆盖毫秒级 UPDATE 语句，不跨业务事务持锁，50 并发下可并行提交业务数据。
+     */
+    public String generateOrderNo() {
+        String prefix = "WO" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+        long initialMax = workOrderMapper.maxOrderSeq(prefix);
+        Long seq = jdbcTemplate.execute((org.springframework.jdbc.core.ConnectionCallback<Long>) con -> {
+            try (java.sql.PreparedStatement ps1 = con.prepareStatement(
+                    "INSERT INTO biz_sequence(seq_key, seq_val) VALUES(?, LAST_INSERT_ID(? + 1)) "
+                            + "ON DUPLICATE KEY UPDATE seq_val = LAST_INSERT_ID(seq_val + 1)")) {
+                ps1.setString(1, prefix);
+                ps1.setLong(2, initialMax);
+                ps1.executeUpdate();
+            }
+            try (java.sql.PreparedStatement ps2 = con.prepareStatement("SELECT LAST_INSERT_ID()"); java.sql.ResultSet rs = ps2.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0L;
+            }
+        });
+        return prefix + String.format("%03d", (seq == null ? 0L : seq));
     }
 
     private void addLog(Long orderId, String action, String detail, LocalDateTime time) {
@@ -157,6 +171,15 @@ public class WorkOrderService {
 
     @Transactional
     public WorkOrder create(WorkOrderCreateRequest req) {
+        return doCreate(req, generateOrderNo());
+    }
+
+    @Transactional
+    public WorkOrder createWithNo(WorkOrderCreateRequest req, String orderNo) {
+        return doCreate(req, orderNo);
+    }
+
+    private WorkOrder doCreate(WorkOrderCreateRequest req, String orderNo) {
         Device device = deviceMapper.selectById(req.getDeviceId());
         if (device == null) {
             throw new BusinessException("故障设备不存在");
@@ -166,7 +189,6 @@ public class WorkOrderService {
         }
         LocalDateTime now = LocalDateTime.now();
         WorkOrder order = new WorkOrder();
-        order.setOrderNo(nextOrderNo(now));
         order.setTitle(req.getTitle().trim());
         order.setDescription(req.getDescription().trim());
         order.setImageUrl(req.getImageUrl());
@@ -177,6 +199,7 @@ public class WorkOrderService {
         order.setReporterId(AuthContext.userId());
         order.setCreatedAt(now);
         order.setUpdatedAt(now);
+        order.setOrderNo(orderNo);
         workOrderMapper.insert(order);
         addLog(order.getId(), "CREATE", "上报故障：" + order.getTitle(), now);
         dashboardService.evictCache();
@@ -185,6 +208,10 @@ public class WorkOrderService {
 
     @Transactional
     public WorkOrder assign(Long id, Long assigneeId) {
+        return doAssign(id, assigneeId, false);
+    }
+
+    private WorkOrder doAssign(Long id, Long assigneeId, boolean intelligent) {
         WorkOrder order = require(id);
         if (!"待派单".equals(order.getStatus())) {
             throw new BusinessException("只有待派单状态的工单可以派单，当前状态：" + order.getStatus());
@@ -203,9 +230,162 @@ public class WorkOrderService {
         order.setAssignedAt(now);
         order.setUpdatedAt(now);
         workOrderMapper.updateById(order);
-        addLog(id, "ASSIGN", "派单给 " + engineer.getRealName(), now);
+        addLog(id, "ASSIGN", (intelligent ? "智能派单给 " : "派单给 ") + engineer.getRealName(), now);
         dashboardService.evictCache();
         return detail(id);
+    }
+
+    /** 客户满意度评价：已归档工单由上报人（或管理员）评价一次 */
+    @Transactional
+    public WorkOrder rate(Long id, WorkOrderActionRequests.RateRequest req) {
+        WorkOrder order = require(id);
+        if (!"已归档".equals(order.getStatus())) {
+            throw new BusinessException("只有已归档状态的工单可以评价满意度，当前状态：" + order.getStatus());
+        }
+        AuthContext.LoginUser u = AuthContext.get();
+        if (u == null) throw new BusinessException(401, "请先登录");
+        if (!u.userId().equals(order.getReporterId()) && !u.hasRole("ADMIN")) {
+            throw new BusinessException(403, "只有该工单的上报人或管理员可以评价满意度");
+        }
+        if (order.getSatisfactionScore() != null) {
+            throw new BusinessException("该工单已完成满意度评价（" + order.getSatisfactionScore() + " 星），不能重复评价");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        order.setSatisfactionScore(req.getScore());
+        order.setSatisfactionComment(StringUtils.hasText(req.getComment()) ? req.getComment().trim() : null);
+        order.setRatedAt(now);
+        order.setUpdatedAt(now);
+        workOrderMapper.updateById(order);
+        addLog(id, "RATE", "客户满意度评价：" + req.getScore() + " 星"
+                + (StringUtils.hasText(order.getSatisfactionComment()) ? "（" + order.getSatisfactionComment() + "）" : ""), now);
+        dashboardService.evictCache();
+        return detail(id);
+    }
+
+    /**
+     * 智能派单推荐：按「在办负载(40) + 同类设备维修经验(35) + 同类故障经验(15) + 历史满意度(10)」综合打分排序。
+     */
+    public Map<String, Object> recommendDispatch(Long id) {
+        WorkOrder order = require(id);
+        Device device = deviceMapper.selectById(order.getDeviceId());
+        DeviceCategory cat = device != null && device.getCategoryId() != null ? categoryMapper.selectById(device.getCategoryId()) : null;
+
+        Set<Long> engIds = new HashSet<>();
+        for (Map<String, Object> row : userMapper.selectAllUserRoles()) {
+            if ("ENGINEER".equals(String.valueOf(row.get("code"))) && row.get("userId") instanceof Number n) {
+                engIds.add(n.longValue());
+            }
+        }
+        List<SysUser> engineers = engIds.isEmpty() ? List.of()
+                : userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                        .in(SysUser::getId, engIds).eq(SysUser::getStatus, 1));
+
+        List<WorkOrder> allOrders = workOrderMapper.selectList(null);
+        Map<Long, Long> devCategory = new HashMap<>();
+        for (Device d : deviceMapper.selectList(null)) devCategory.put(d.getId(), d.getCategoryId());
+        Set<String> activeStatus = Set.of("待接单", "维修中", "待验收");
+
+        List<Map<String, Object>> candidates = new ArrayList<>();
+        int maxCat = 0, maxFault = 0;
+        Map<Long, int[]> stats = new HashMap<>(); // [active, catArchived, faultArchived]
+        Map<Long, double[]> timeSat = new HashMap<>(); // [avgRepairHours, avgSat, ratedCount]
+        for (SysUser u : engineers) {
+            int active = 0, catArchived = 0, faultArchived = 0;
+            double repairSum = 0, repairCnt = 0, satSum = 0, satCnt = 0;
+            for (WorkOrder o : allOrders) {
+                if (!u.getId().equals(o.getAssigneeId())) continue;
+                if (activeStatus.contains(o.getStatus())) active++;
+                if ("已归档".equals(o.getStatus())) {
+                    if (device != null && device.getCategoryId() != null
+                            && device.getCategoryId().equals(devCategory.get(o.getDeviceId()))) {
+                        catArchived++;
+                    }
+                    if (StringUtils.hasText(order.getFaultType()) && order.getFaultType().equals(o.getFaultType())) {
+                        faultArchived++;
+                    }
+                    if (o.getRepairHours() != null) { repairSum += o.getRepairHours().doubleValue(); repairCnt++; }
+                    if (o.getSatisfactionScore() != null) { satSum += o.getSatisfactionScore(); satCnt++; }
+                }
+            }
+            maxCat = Math.max(maxCat, catArchived);
+            maxFault = Math.max(maxFault, faultArchived);
+            stats.put(u.getId(), new int[]{active, catArchived, faultArchived});
+            timeSat.put(u.getId(), new double[]{repairCnt == 0 ? 0 : repairSum / repairCnt, satCnt == 0 ? 4.5 : satSum / satCnt, satCnt});
+        }
+
+        for (SysUser u : engineers) {
+            int[] s = stats.get(u.getId());
+            double[] ts = timeSat.get(u.getId());
+            double loadScore = Math.max(0.0, 40.0 - s[0] * 8.0);
+            double expScore = maxCat == 0 ? 17.5 : 35.0 * s[1] / maxCat;
+            double faultScore = maxFault == 0 ? 7.5 : 15.0 * s[2] / maxFault;
+            double satScore = 10.0 * ts[1] / 5.0;
+            double score = round1(loadScore + expScore + faultScore + satScore);
+            List<String> reasons = new ArrayList<>();
+            reasons.add("当前在办 " + s[0] + " 单");
+            reasons.add("同类设备维修经验 " + s[1] + " 单");
+            if (StringUtils.hasText(order.getFaultType())) {
+                reasons.add("同故障类型经验 " + s[2] + " 单");
+            }
+            reasons.add(ts[2] > 0 ? String.format("历史满意度 %.2f 分（%d 人评价）", ts[1], (int) ts[2]) : "暂无评价，按基准 4.5 分计");
+
+            Map<String, Object> item = new HashMap<>();
+            item.put("userId", u.getId());
+            item.put("username", u.getUsername());
+            item.put("realName", u.getRealName());
+            item.put("score", score);
+            item.put("activeCount", s[0]);
+            item.put("categoryArchived", s[1]);
+            item.put("faultArchived", s[2]);
+            item.put("avgRepairHours", round1(ts[0]));
+            item.put("avgSatisfaction", Math.round(ts[1] * 100.0) / 100.0);
+            item.put("reasons", reasons);
+            candidates.add(item);
+        }
+        candidates.sort((a, b) -> {
+            int c = Double.compare((Double) b.get("score"), (Double) a.get("score"));
+            if (c != 0) return c;
+            c = Integer.compare((Integer) a.get("activeCount"), (Integer) b.get("activeCount"));
+            return c != 0 ? c : Long.compare((Long) a.get("userId"), (Long) b.get("userId"));
+        });
+        for (int i = 0; i < candidates.size(); i++) candidates.get(i).put("rank", i + 1);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("orderId", order.getId());
+        result.put("orderStatus", order.getStatus());
+        result.put("categoryId", device == null ? null : device.getCategoryId());
+        result.put("categoryName", cat == null ? "" : cat.getName());
+        result.put("faultType", order.getFaultType());
+        result.put("strategy", "在办负载40% + 同类设备经验35% + 故障类型经验15% + 历史满意度10%");
+        result.put("candidates", candidates);
+        result.put("best", candidates.isEmpty() ? null : candidates.get(0));
+        return result;
+    }
+
+    @Transactional
+    public WorkOrder autoAssign(Long id) {
+        Map<String, Object> rec = recommendDispatch(id);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> candidates = (List<Map<String, Object>>) rec.get("candidates");
+        if (candidates == null || candidates.isEmpty()) {
+            throw new BusinessException("当前没有可派单的在职维修工程师");
+        }
+        Map<String, Object> best = candidates.get(0);
+        Long bestId = ((Number) best.get("userId")).longValue();
+        WorkOrder result = doAssign(id, bestId, true);
+        // 追加一条推荐得分说明到最新 ASSIGN 日志，便于审计追溯
+        List<WorkOrderLog> logs = logMapper.selectList(new LambdaQueryWrapper<WorkOrderLog>()
+                .eq(WorkOrderLog::getOrderId, id).eq(WorkOrderLog::getAction, "ASSIGN").orderByDesc(WorkOrderLog::getId));
+        if (!logs.isEmpty()) {
+            WorkOrderLog l = logs.get(0);
+            l.setDetail(l.getDetail() + "（综合得分 " + best.get("score") + "，在办 " + best.get("activeCount") + " 单）");
+            logMapper.updateById(l);
+        }
+        return result;
+    }
+
+    private double round1(double v) {
+        return BigDecimal.valueOf(v).setScale(1, java.math.RoundingMode.HALF_UP).doubleValue();
     }
 
     @Transactional

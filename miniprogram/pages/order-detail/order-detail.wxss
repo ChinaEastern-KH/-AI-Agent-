@@ -37,4 +37,6 @@
 .stepper { display: flex; align-items: center; gap: 14rpx; }
 .step-btn { width: 54rpx; height: 54rpx; border-radius: 50%; background: #f6f1e8; text-align: center; line-height: 54rpx; font-size: 32rpx; color: #8c1d25; font-weight: 700; }
 .step-num { min-width: 40rpx; text-align: center; font-size: 28rpx; font-weight: 600; }
-.req { color: #c0392b; }
+.req { color: #c0392b; }.stars { display: flex; justify-content: center; gap: 18rpx; margin: 16rpx 0 24rpx; }
+.star { font-size: 60rpx; color: #ddd3c5; }
+.star-on { color: #e6a23c; }

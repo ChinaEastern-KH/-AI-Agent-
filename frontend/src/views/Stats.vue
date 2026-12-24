@@ -51,6 +51,12 @@
         <el-table-column label="平均闭环时长" width="112">
           <template #default="{ row }">{{ row.avgResolveHours }} h</template>
         </el-table-column>
+        <el-table-column label="满意度均分" width="110">
+          <template #default="{ row }">
+            <span v-if="row.ratedCount"><b style="color: #b0741f">{{ row.avgSatisfaction }}</b> 星 <span class="muted">({{ row.ratedCount }})</span></span>
+            <span v-else class="muted">暂无评价</span>
+          </template>
+        </el-table-column>
         <el-table-column label="8h 内完成率" width="106">
           <template #default="{ row }">
             <el-tag size="small" :type="row.onTimeRate >= 90 ? 'success' : row.onTimeRate >= 70 ? 'warning' : 'danger'" effect="plain">{{ row.onTimeRate }}%</el-tag>
@@ -73,6 +79,24 @@
     </div>
 
     <div class="panel">
+      <h3 class="panel-title">
+        数据库定期自动备份
+        <span class="muted" style="font-weight: 400">—— 每日 02:30 自动执行，保留最近 {{ backups.config?.retention ?? 14 }} 份，支持手动立即备份</span>
+        <el-button v-if="store.isAdmin" size="small" type="primary" style="float: right" :loading="backingUp" @click="doBackup">立即备份数据库</el-button>
+      </h3>
+      <el-table :data="backups.files || []" size="small" max-height="220" empty-text="暂无备份文件">
+        <el-table-column prop="fileName" label="备份文件名" min-width="240" />
+        <el-table-column label="文件大小" width="120">
+          <template #default="{ row }">{{ (row.sizeBytes / 1024).toFixed(1) }} KB</template>
+        </el-table-column>
+        <el-table-column label="备份方式" width="130">
+          <template #default="{ row }"><el-tag size="small" type="success" effect="plain">{{ row.mode || 'mysqldump' }}</el-tag></template>
+        </el-table-column>
+        <el-table-column prop="createdAt" label="创建时间" width="170" />
+      </el-table>
+    </div>
+
+    <div class="panel">
       <h3 class="panel-title">故障类型 TOP 分布（已归档工单）</h3>
       <div ref="faultChart" class="chart" style="height: 230px"></div>
     </div>
@@ -82,7 +106,31 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import * as echarts from 'echarts'
-import { getPerformanceStats } from '../api'
+import { getPerformanceStats, getBackups, createBackupNow } from '../api'
+import { useUserStore } from '../stores/user'
+import { ElMessage } from 'element-plus'
+
+const store = useUserStore()
+const backups = reactive({ config: {}, files: [] })
+const backingUp = ref(false)
+
+async function loadBackups() {
+  try {
+    const b = await getBackups()
+    Object.assign(backups, b)
+  } catch (e) { /* ignore */ }
+}
+
+async function doBackup() {
+  backingUp.value = true
+  try {
+    const res = await createBackupNow()
+    ElMessage.success(`备份成功：${res.fileName}（${res.mode}）`)
+    await loadBackups()
+  } finally {
+    backingUp.value = false
+  }
+}
 
 const loading = ref(false)
 const data = reactive({ overview: {}, engineers: [], monthly: [], topFaults: [] })
@@ -102,7 +150,8 @@ const statCards = computed(() => {
     { label: '平均维修工时', value: o.avgRepairHours ?? '-', unit: 'h', desc: '已归档工单 repair_hours 均值', color: '#8c1d25' },
     { label: '平均响应时长', value: o.avgResponseHours ?? '-', unit: 'h', desc: '上报 → 接单', color: '#b0741f' },
     { label: '平均闭环时长', value: o.avgResolveHours ?? '-', unit: 'h', desc: '上报 → 验收归档', color: '#7a4b9c' },
-    { label: '8 小时内完成率', value: o.onTimeRate ?? '-', unit: '%', desc: `覆盖 ${o.engineerCount ?? '-'} 名维修工程师`, color: '#2f6b46' }
+    { label: '8 小时内完成率', value: o.onTimeRate ?? '-', unit: '%', desc: `覆盖 ${o.engineerCount ?? '-'} 名维修工程师`, color: '#2f6b46' },
+    { label: '平均满意度', value: o.ratedCount ? o.avgSatisfaction : '-', unit: o.ratedCount ? '分' : '', desc: `已评价 ${o.ratedCount ?? 0} 单 · 评价率 ${o.satisfactionRate ?? 0}%`, color: '#b0741f' }
   ]
 })
 
@@ -184,6 +233,7 @@ async function load() {
 
 onMounted(() => {
   load()
+  loadBackups()
   resizeHandler = () => charts.forEach((c) => c.resize())
   window.addEventListener('resize', resizeHandler)
 })
@@ -205,7 +255,7 @@ onBeforeUnmount(() => {
 .hero-actions { display: flex; gap: 10px; }
 .hero-actions .el-button--primary { background: #fff; color: #8c1d25; border-color: #fff; }
 .hero-actions .el-button--primary:hover { background: #f7ead9; border-color: #f7ead9; color: #8c1d25; }
-.stat-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px; }
+.stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .stat-card { background: #fff; border-radius: 12px; padding: 16px 18px; border: 1px solid rgba(218, 207, 195, 0.6); box-shadow: 0 2px 10px rgba(60, 40, 20, 0.05); }
 .stat-label { font-size: 12.5px; color: var(--cup-muted); }
 .stat-value { font-size: 28px; font-weight: 800; margin: 6px 0 4px; line-height: 1.1; }

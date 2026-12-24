@@ -97,4 +97,6 @@ INSERT INTO alert_rule (rule_code, rule_name, rule_type, metric_key, operator, w
 ('COND_PRESSURE_HIGH',   '冷凝压力过高',     'metric',      'cond_pressure',         '>',  1.60,   1.80,   'MPa',  1, '冷凝压力 > 1.6 MPa 警告，> 1.8 MPa 严重'),
 ('CHILLED_TEMP_HIGH',    '冷冻水出水温度高', 'metric',      'chilled_temp',          '>',  9.00,   11.00,  '℃',    1, '冷冻水出水温度 > 9℃ 警告，> 11℃ 严重'),
 ('JOINT_TEMP_HIGH',      '机器人关节温度高', 'metric',      'joint_temp',            '>',  55.00,  65.00,  '℃',    1, '关节温度 > 55℃ 警告，> 65℃ 严重'),
-('MAINTENANCE_DUE',      '设备维保逾期',     'maintenance', NULL,                    '>',  0.00,    NULL,   '天',   1, '上次维保日期 + 维保周期 < 今天，逾期天数按天计');
+('MAINTENANCE_DUE',      '设备维保逾期',     'maintenance', NULL,                    '>',  0.00,    NULL,   '天',   1, '上次维保日期 + 维保周期 < 今天，逾期天数按天计'),
+('RUN_HOURS_HIGH',       '累计运行时长预警', 'run_hours',   'run_hours',             '>=', 16000.00, 20000.00, 'h',  1, '设备累计运行时长 ≥ 16000h 警告（需重点保养），≥ 20000h 严重（建议大修）'),
+('FAULT_FREQ_30D',       '近30天故障频发',   'fault_freq',  'fault_count_30d',       '>=', 8.00,    12.00,  '次',   1, '近 30 天非取消工单数 ≥ 8 次警告（频繁故障，建议预防性检修），≥ 12 次严重');

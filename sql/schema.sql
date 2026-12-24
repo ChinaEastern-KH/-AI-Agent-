@@ -135,6 +135,9 @@ CREATE TABLE work_order (
   repair_result  TEXT         DEFAULT NULL COMMENT '维修过程与结果',
   repair_hours   DECIMAL(6,2) DEFAULT NULL COMMENT '维修工时(小时)',
   cancel_reason  VARCHAR(255) DEFAULT NULL,
+  satisfaction_score   TINYINT       DEFAULT NULL COMMENT '客户满意度评分(1-5星)',
+  satisfaction_comment VARCHAR(255)  DEFAULT NULL COMMENT '客户满意度评价内容',
+  rated_at             DATETIME      DEFAULT NULL COMMENT '满意度评价时间',
   updated_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uk_order_no (order_no),
@@ -223,7 +226,7 @@ CREATE TABLE alert_rule (
   id          BIGINT        NOT NULL AUTO_INCREMENT,
   rule_code   VARCHAR(40)   NOT NULL COMMENT '规则编码',
   rule_name   VARCHAR(80)   NOT NULL COMMENT '规则名称',
-  rule_type   VARCHAR(20)   NOT NULL DEFAULT 'metric' COMMENT 'metric=指标阈值 / maintenance=维保逾期',
+  rule_type   VARCHAR(20)   NOT NULL DEFAULT 'metric' COMMENT 'metric=指标阈值 / maintenance=维保逾期 / run_hours=运行时长 / fault_freq=历史故障频率',
   metric_key  VARCHAR(40)   DEFAULT NULL COMMENT 'device_metric.metric_key',
   operator    VARCHAR(4)    NOT NULL DEFAULT '>' COMMENT '阈值比较符 > < >= <=',
   warn_value  DECIMAL(12,2) DEFAULT NULL COMMENT '警告阈值',
@@ -263,3 +266,10 @@ CREATE TABLE alert_record (
   KEY idx_alert_status (status),
   KEY idx_alert_rule (rule_code, device_id)
 ) ENGINE=InnoDB COMMENT='预警记录';
+
+-- ---------- 业务单号原子序列（并发工单上报防重号） ----------
+CREATE TABLE IF NOT EXISTS biz_sequence (
+  seq_key VARCHAR(64) NOT NULL COMMENT '序列键（如 WO20261224）',
+  seq_val BIGINT      NOT NULL COMMENT '当前已分配序号',
+  PRIMARY KEY (seq_key)
+) ENGINE=InnoDB COMMENT='业务单号序列计数器';

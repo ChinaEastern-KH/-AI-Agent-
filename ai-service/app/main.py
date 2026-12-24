@@ -12,6 +12,7 @@
   POST /ai/graph/query         图谱检索（实体关联事实 / 关联文档 / 故障 / 备件）
   POST /ai/graph/rebuild       从 MySQL 重建知识图谱
 """
+import json
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -19,9 +20,10 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from .agents.generator import ReflectionGenerationAgent
+from .agents.generator import ReflectionGenerationAgent, _build_citations, _postprocess_llm_text
 from .agents.query_rewrite import QueryRewriteAgent
 from .agents.retriever import HybridRetrievalAgent
 from .config import settings
@@ -229,6 +231,95 @@ def ask(req: AskRequest):
         "duration_ms": duration_ms,
         "top_k": top_k,
     }
+
+
+@app.post("/ai/ask/stream")
+def ask_stream(req: AskRequest):
+    """SSE 流式诊断问答：先发 meta（引用/路由/参数），再逐 token 发 delta，最后发 done（完整回答与反思标记）。"""
+    start = time.perf_counter()
+    top_k = req.top_k or settings.default_top_k
+    question = req.question.strip()
+
+    def sse(obj: Dict[str, Any]) -> str:
+        return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
+
+    def event_stream():
+        try:
+            rewrite = query_rewrite_agent.rewrite(question, req.device_id)
+            retrieval = hybrid_retrieval_agent.retrieve(rewrite, top_k)
+            citations = _build_citations(retrieval.chunks)
+            llm = get_llm()
+
+            base_meta = {
+                "question": question,
+                "citations": citations,
+                "rewritten_query": rewrite.rewritten_query,
+                "route": retrieval.routes,
+                "device": retrieval.device,
+                "metrics": retrieval.metrics,
+                "graph_facts": retrieval.graph_facts,
+                "graph_docs": retrieval.graph_docs,
+                "top_k": top_k,
+            }
+
+            use_extractive = req.force_extractive or not llm.available
+            initial_mode = ("extractive（抽取式流式输出）" if req.force_extractive
+                            else ("llm-pending" if llm.available else "extractive-fallback（未配置或不可用 LLM，分片流式）"))
+            meta_payload = dict(base_meta)
+            meta_payload.update({"type": "meta", "mode": initial_mode})
+            yield sse(meta_payload)
+
+            if use_extractive:
+                gen = (generation_agent.generate_extractive(question, retrieval) if req.force_extractive
+                       else generation_agent.generate(question, rewrite, retrieval))
+                full_text = gen.answer
+                step = 12
+                for i in range(0, len(full_text), step):
+                    chunk = full_text[i:i + step]
+                    yield sse({"type": "delta", "delta": chunk})
+                    time.sleep(0.018)
+                mode = gen.mode
+                reflected = False
+            else:
+                user_input = generation_agent.build_llm_input(question, rewrite, retrieval)
+                parts: List[str] = []
+                for tok in llm.stream_complete(user_input):
+                    parts.append(tok)
+                    yield sse({"type": "delta", "delta": tok})
+                raw = "".join(parts).strip()
+                if not raw:
+                    gen = generation_agent.generate(question, rewrite, retrieval)
+                    full_text = gen.answer
+                    mode = gen.mode
+                    reflected = False
+                    for i in range(0, len(full_text), 12):
+                        yield sse({"type": "delta", "delta": full_text[i:i + 12]})
+                        time.sleep(0.018)
+                else:
+                    revised, reflected = generation_agent.reflect_if_needed(question, rewrite, retrieval, raw, citations)
+                    full_text = _postprocess_llm_text(revised, citations)
+                    if full_text != raw:
+                        yield sse({"type": "replace", "content": full_text})
+                    mode = llm.mode + ("+反思修正" if reflected else "")
+
+            duration_ms = int((time.perf_counter() - start) * 1000)
+            yield sse({
+                "type": "done",
+                "answer": full_text,
+                "mode": mode,
+                "duration_ms": duration_ms,
+                "reflected": reflected,
+                **base_meta,
+            })
+        except Exception as e:
+            logger.exception("流式问答失败：%s", e)
+            yield sse({"type": "error", "message": f"流式生成异常：{e}"})
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream; charset=utf-8",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+    )
 
 
 @app.get("/ai/graph/stats")

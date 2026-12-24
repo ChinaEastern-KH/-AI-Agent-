@@ -3,7 +3,7 @@
     <div class="hero">
       <div>
         <h2 class="hero-title">预警中心</h2>
-        <p class="hero-sub">规则引擎启动时评估一次、之后每 60 秒自动评估：设备运行指标阈值 + 维保逾期；同一设备同一规则只保留一条未处理预警</p>
+        <p class="hero-sub">规则引擎启动时评估一次、之后每 60 秒自动评估：指标阈值 + 维保逾期 + 累计运行时长 + 近30天故障频率；同一设备同一规则只保留一条未处理预警</p>
       </div>
       <div class="hero-actions">
         <el-button v-if="canEvaluate" type="primary" :loading="evaluating" @click="doEvaluate">立即评估</el-button>
@@ -93,6 +93,8 @@
         <el-table-column label="判定条件" width="170">
           <template #default="{ row }">
             <template v-if="row.ruleType === 'maintenance'">维保逾期天数 {{ row.operator }} 阈值</template>
+            <template v-else-if="row.ruleType === 'run_hours'">累计运行时长 {{ row.operator }} 阈值</template>
+            <template v-else-if="row.ruleType === 'fault_freq'">近30天故障次数 {{ row.operator }} 阈值</template>
             <template v-else><span class="mono">{{ row.metricKey }}</span></template>
           </template>
         </el-table-column>

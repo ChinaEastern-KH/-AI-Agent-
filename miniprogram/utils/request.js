@@ -74,4 +74,119 @@ function uploadImage(filePath) {
 const get = (url, data) => request({ url, data, method: 'GET' })
 const post = (url, data, extra) => request(Object.assign({ url, data, method: 'POST' }, extra || {}))
 
-module.exports = { BASE_URL, request, get, post, uploadImage, getToken, toLogin }
+// 纯 JS UTF-8 增量解码（兼容不支持 TextDecoder 的小程序基础库版本，支持跨 chunk 多字节字符）
+function createUtf8Decoder() {
+  let pending = []
+  return {
+    push(arrayBuffer) {
+      const bytes = new Uint8Array(arrayBuffer)
+      const all = pending.concat(Array.from(bytes))
+      let str = ''
+      let i = 0
+      while (i < all.length) {
+        const b0 = all[i]
+        let need = 0
+        let code = 0
+        if (b0 < 0x80) { need = 1; code = b0 }
+        else if ((b0 & 0xe0) === 0xc0) { need = 2; code = b0 & 0x1f }
+        else if ((b0 & 0xf0) === 0xe0) { need = 3; code = b0 & 0x0f }
+        else if ((b0 & 0xf8) === 0xf0) { need = 4; code = b0 & 0x07 }
+        else { i += 1; continue }
+        if (i + need > all.length) break
+        let ok = true
+        for (let k = 1; k < need; k++) {
+          const bk = all[i + k]
+          if ((bk & 0xc0) !== 0x80) { ok = false; break }
+          code = (code << 6) | (bk & 0x3f)
+        }
+        if (!ok) { i += 1; continue }
+        if (code > 0xffff) {
+          code -= 0x10000
+          str += String.fromCharCode(0xd800 + (code >> 10), 0xdc00 + (code & 0x3ff))
+        } else {
+          str += String.fromCharCode(code)
+        }
+        i += need
+      }
+      pending = all.slice(i)
+      return str
+    }
+  }
+}
+
+// SSE 流式 POST（微信 wx.request enableChunked 分块接收），返回 Promise（done/saved 后 resolve）
+function postStream(url, data, onEvent, extra = {}) {
+  return new Promise((resolve, reject) => {
+    const decoder = createUtf8Decoder()
+    let buffer = ''
+    let finished = false
+    let gotAny = false
+    const task = wx.request({
+      url: BASE_URL + url,
+      method: 'POST',
+      data: data || {},
+      timeout: extra.timeout || 240000,
+      enableChunked: true,
+      responseType: 'text',
+      header: Object.assign(
+        { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        getToken() ? { Authorization: 'Bearer ' + getToken() } : {}
+      ),
+      success(res) {
+        // 若服务端返回普通 JSON（如鉴权失败或降级响应），走非流式逻辑
+        const body = res.data
+        if (typeof body === 'string' && body.trim().startsWith('{')) {
+          try {
+            const j = JSON.parse(body)
+            if (j && j.code && j.code !== 200) {
+              reject(j)
+              return
+            }
+          } catch (e) { /* ignore */ }
+        }
+        flush(true)
+        if (!finished) resolve({ streamEnded: true })
+      },
+      fail(err) {
+        reject(err)
+      }
+    })
+    const handleBlock = (block) => {
+      const lines = block.split(/\r?\n/).filter((l) => l.indexOf('data:') === 0)
+      if (!lines.length) return
+      const raw = lines.map((l) => l.slice(5).replace(/^ /, '')).join('\n')
+      let ev
+      try {
+        ev = JSON.parse(raw)
+      } catch (e) { return }
+      gotAny = true
+      if (ev.type === 'saved' || ev.type === 'done') {
+        if (ev.type === 'saved') finished = true
+      }
+      if (onEvent) onEvent(ev)
+    }
+    const flush = (isEnd) => {
+      buffer = buffer.replace(/\r\n/g, '\n')
+      let idx
+      while ((idx = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, idx)
+        buffer = buffer.slice(idx + 2)
+        handleBlock(block)
+      }
+      if (isEnd && buffer.trim()) {
+        handleBlock(buffer)
+        buffer = ''
+      }
+    }
+    if (task && task.onChunkReceived) {
+      task.onChunkReceived((res) => {
+        if (!res || !res.data) return
+        const text = decoder.push(res.data)
+        buffer += text
+        flush(false)
+      })
+    }
+  })
+}
+
+module.exports = { BASE_URL, request, get, post, postStream, uploadImage, getToken, toLogin }

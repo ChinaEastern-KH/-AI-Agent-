@@ -92,6 +92,11 @@ public class StatsService {
         overview.put("avgResponseHours", round1(avgArchive));
         overview.put("avgResolveHours", round1(avgResolve));
         overview.put("onTimeRate", onTimeDen == 0 ? 0 : round1(onTimeNum * 100.0 / onTimeDen));
+        List<WorkOrder> ratedAll = archived.stream().filter(o -> o.getSatisfactionScore() != null).collect(java.util.stream.Collectors.toList());
+        double avgSatAll = ratedAll.stream().mapToInt(WorkOrder::getSatisfactionScore).average().orElse(0);
+        overview.put("avgSatisfaction", Math.round(avgSatAll * 100.0) / 100.0);
+        overview.put("ratedCount", ratedAll.size());
+        overview.put("satisfactionRate", archived.isEmpty() ? 0 : round1(ratedAll.size() * 100.0 / archived.size()));
         result.put("overview", overview);
 
         // ---------- 近 6 个月 ----------
@@ -179,6 +184,11 @@ public class StatsService {
             item.put("avgResponseHours", round1(response));
             item.put("avgResolveHours", round1(resolve));
             item.put("onTimeRate", eDen == 0 ? 0 : round1(eNum * 100.0 / eDen));
+            long ratedCnt = mineArchived.stream().filter(o -> o.getSatisfactionScore() != null).count();
+            double avgSat = mineArchived.stream().filter(o -> o.getSatisfactionScore() != null)
+                    .mapToInt(WorkOrder::getSatisfactionScore).average().orElse(0);
+            item.put("avgSatisfaction", Math.round(avgSat * 100.0) / 100.0);
+            item.put("ratedCount", ratedCnt);
             item.put("urgentArchived", byUrgency.get("高"));
             item.put("byUrgency", byUrgency);
             item.put("byMonth", byMonth);

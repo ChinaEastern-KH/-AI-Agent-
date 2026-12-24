@@ -13,6 +13,10 @@ Page({
     canComplete: false,
     canArchive: false,
     canCancel: false,
+    canRate: false,
+    showRate: false,
+    rateScore: 5,
+    rateComment: '',
     showComplete: false,
     repairResult: '',
     repairHours: '1',
@@ -51,7 +55,8 @@ Page({
         canAccept: detail.status === '待接单' && (isAdmin || isAssignee),
         canComplete: detail.status === '维修中' && (isAdmin || isAssignee),
         canArchive: detail.status === '待验收' && (isAdmin || isDispatcher),
-        canCancel: ['待派单', '待接单'].indexOf(detail.status) >= 0 && (isAdmin || isDispatcher)
+        canCancel: ['待派单', '待接单'].indexOf(detail.status) >= 0 && (isAdmin || isDispatcher),
+        canRate: detail.status === '已归档' && !detail.satisfactionScore && (isAdmin || (user.id && user.id === detail.reporterId))
       })
     } catch (e) { /* ignore */ }
   },
@@ -163,6 +168,39 @@ Page({
         } catch (e) { /* ignore */ }
       }
     })
+  },
+
+  // ---- 满意度评价 ----
+  openRate() {
+    this.setData({ showRate: true, rateScore: 5, rateComment: '' })
+  },
+
+  closeRate() {
+    this.setData({ showRate: false })
+  },
+
+  pickStar(e) {
+    this.setData({ rateScore: Number(e.currentTarget.dataset.s) || 5 })
+  },
+
+  onRateComment(e) {
+    this.setData({ rateComment: e.detail.value })
+  },
+
+  async submitRate() {
+    if (this.data.submitting) return
+    this.setData({ submitting: true })
+    try {
+      await post(`/work-orders/${this.data.id}/rate`, {
+        score: this.data.rateScore,
+        comment: this.data.rateComment.trim()
+      })
+      wx.showToast({ title: '感谢评价', icon: 'success' })
+      this.setData({ showRate: false })
+      this.load()
+    } catch (e) { /* ignore */ } finally {
+      this.setData({ submitting: false })
+    }
   },
 
   // ---- AI 辅助诊断 ----
