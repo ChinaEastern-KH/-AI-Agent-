@@ -13,30 +13,91 @@
   "rawValidSamples": 426,
   "droppedEvalSimilar": 0,
   "droppedDuplicate": 97,
-  "kept": 329,
-  "train": 297,
-  "val": 32,
+  "kept": 493,
+  "train": 445,
+  "val": 48,
   "bySourceType": {
-    "triple": 192,
-    "triple_group": 20,
     "work_order": 64,
+    "triple": 192,
+    "boundary": 12,
     "chunk_section": 41,
-    "boundary": 12
+    "triple_group": 20,
+    "ext_fsiq": 60,
+    "ext_ai4i": 24,
+    "ext_cfdk": 80
   },
   "trainBySourceType": {
     "work_order": 58,
     "triple": 173,
     "boundary": 11,
     "chunk_section": 37,
-    "triple_group": 18
+    "triple_group": 18,
+    "ext_fsiq": 54,
+    "ext_ai4i": 22,
+    "ext_cfdk": 72
   },
   "valBySourceType": {
     "triple": 19,
     "chunk_section": 4,
     "boundary": 1,
     "triple_group": 2,
-    "work_order": 6
+    "work_order": 6,
+    "ext_cfdk": 8,
+    "ext_ai4i": 2,
+    "ext_fsiq": 6
   },
   "elapsedSec": 1.4,
-  "errors": []
+  "errors": [],
+  "base": {
+    "kept": 329,
+    "train": 297,
+    "val": 32,
+    "bySourceType": {
+      "triple": 192,
+      "triple_group": 20,
+      "work_order": 64,
+      "chunk_section": 41,
+      "boundary": 12
+    }
+  },
+  "external": {
+    "generatedAt": "2026-12-30 02:16:49",
+    "datasets": {
+      "cfdk": {
+        "files": 310,
+        "faultRecords": 1312,
+        "withCause": 506,
+        "solutionOnly": 742,
+        "selected": 80
+      },
+      "failure_sensor_iq": {
+        "total": 2667,
+        "eligible": {
+          "relevant_sensors_for_failure_mode": 470,
+          "relevant_failure_modes_for_sensor": 372,
+          "irrelevant_sensors_for_failure_mode": 872,
+          "irrelevant_failure_modes_for_sensor": 698
+        },
+        "selected": 60
+      },
+      "ai4i2020": {
+        "total": 10000,
+        "selected": 24
+      },
+      "industrial_instruction": {
+        "total": 13557,
+        "selectedForSft": 0,
+        "note": "英文长选择题，仅收集未混入本轮 SFT"
+      }
+    },
+    "kept": 164,
+    "train": 148,
+    "val": 16,
+    "bySourceType": {
+      "ext_cfdk": 80,
+      "ext_fsiq": 60,
+      "ext_ai4i": 24
+    }
+  },
+  "mergedAt": "2026-12-30 02:16:49"
 }
