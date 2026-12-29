@@ -1,0 +1,42 @@
+{
+  "generatedAt": "2026-12-29 18:56:28",
+  "llm": "deepseek-chat",
+  "mode": "rule",
+  "sources": {
+    "chunks": 37,
+    "triples": 198,
+    "archivedOrders": 42,
+    "evalQuestions": 20
+  },
+  "tasks": 0,
+  "failedTasks": 0,
+  "rawValidSamples": 426,
+  "droppedEvalSimilar": 0,
+  "droppedDuplicate": 97,
+  "kept": 329,
+  "train": 297,
+  "val": 32,
+  "bySourceType": {
+    "triple": 192,
+    "triple_group": 20,
+    "work_order": 64,
+    "chunk_section": 41,
+    "boundary": 12
+  },
+  "trainBySourceType": {
+    "work_order": 58,
+    "triple": 173,
+    "boundary": 11,
+    "chunk_section": 37,
+    "triple_group": 18
+  },
+  "valBySourceType": {
+    "triple": 19,
+    "chunk_section": 4,
+    "boundary": 1,
+    "triple_group": 2,
+    "work_order": 6
+  },
+  "elapsedSec": 1.4,
+  "errors": []
+}

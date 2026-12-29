@@ -23,6 +23,9 @@ __pycache__/
 # 微信开发者工具
 miniprogram/project.private.config.json
 
-# 本地大模型 / 微调产物（体积大，不入库；下载与训练见 docs/12 与 ai-service/finetune）
+# 本地大模型 / 微调产物（体积大，不入库；下载与训练见 docs/12、docs/13 与 ai-service/finetune、ai-service/llm_finetune）
 ai-service/models/
 ai-service/finetune/data/
+ai-service/llm_finetune/saves/
+ai-service/llm_finetune/models/
+ai-service/llm_finetune/data_smoke/
