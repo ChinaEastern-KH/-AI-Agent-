@@ -32,6 +32,12 @@
 
     <view class="field">
       <view class="field-label">故障描述 <text class="req">*</text></view>
+      <view class="voice-row">
+        <view class="voice-btn {{recording ? 'voice-recording' : ''}}" bindtap="toggleVoice">
+          {{ recording ? '■ 停止录音 ' + recSeconds + 's' : (transcribing ? '识别中…' : '🎤 语音输入') }}
+        </view>
+        <text class="muted">{{ recording ? '请口述故障现象，再点一次停止并自动转文字' : (transcribing ? '本地 Whisper 转写中，请稍候' : '可点击语音输入口述故障，自动转成文字') }}</text>
+      </view>
       <textarea class="field-textarea" placeholder="描述故障现象、发生时间、报警信息等" placeholder-class="placeholder" maxlength="500" value="{{description}}" data-field="description" bindinput="onInput" />
     </view>
 

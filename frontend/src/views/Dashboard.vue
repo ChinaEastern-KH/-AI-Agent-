@@ -6,6 +6,7 @@
         <p class="hero-sub">设备台账 · 工单闭环 · 知识库 · AI 故障诊断 —— 数据实时汇总（看板缓存 30 秒）</p>
       </div>
       <div class="hero-actions">
+        <el-button v-if="store.hasRole('ADMIN', 'DISPATCHER')" type="danger" @click="$router.push('/command')">进入应急指挥大屏</el-button>
         <el-button type="primary" @click="$router.push('/work-orders')">工单管理</el-button>
         <el-button @click="load">刷新数据</el-button>
       </div>
@@ -99,8 +100,9 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, nextTick } from 'vue'
 import * as echarts from 'echarts'
 import { getDashboard } from '../api'
-import { STATUS_TAG_TYPE } from '../stores/user'
+import { STATUS_TAG_TYPE, useUserStore } from '../stores/user'
 
+const store = useUserStore()
 const loading = ref(false)
 const summary = reactive({})
 const statusChart = ref()

@@ -44,6 +44,10 @@ class HybridRetrievalAgent:
             routes.append(
                 f"知识图谱检索：Neo4j 关联 {len(graph_ctx.get('facts') or [])} 条图谱事实、{len(boost_titles)} 篇文档加权"
             )
+        elif graph_ctx.get("facts"):
+            routes.append(
+                f"知识图谱三元组：{len(graph_ctx.get('facts') or [])} 条故障原因/维修方案事实（Neo4j 未连接，使用抽取三元组兜底）、{len(boost_titles)} 篇文档加权"
+            )
 
         # 2) 文本知识检索（向量 + 关键词 + 图谱加权）
         chunks = kb.search_chunks(rewrite.rewritten_query, top_k=top_k, boost_titles=boost_titles, mode="hybrid_graph")

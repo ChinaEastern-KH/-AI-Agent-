@@ -71,6 +71,37 @@ function uploadImage(filePath) {
   })
 }
 
+// 语音上报：上传音频到后端 /api/ai/asr（faster-whisper 转写），返回 { text, audioSeconds, durationMs, engine }
+function uploadAudio(filePath, extra = {}) {
+  return new Promise((resolve, reject) => {
+    const token = getToken()
+    wx.uploadFile({
+      url: BASE_URL + '/ai/asr',
+      filePath,
+      name: 'file',
+      timeout: 120000,
+      header: token ? { Authorization: 'Bearer ' + token } : {},
+      success(res) {
+        try {
+          const body = JSON.parse(res.data)
+          if (body.code === 200) {
+            resolve(body.data)
+          } else {
+            wx.showToast({ title: body.message || '语音识别失败', icon: 'none' })
+            reject(body)
+          }
+        } catch (e) {
+          reject(e)
+        }
+      },
+      fail(err) {
+        wx.showToast({ title: '语音上传失败，请检查网络', icon: 'none' })
+        reject(err)
+      }
+    })
+  })
+}
+
 const get = (url, data) => request({ url, data, method: 'GET' })
 const post = (url, data, extra) => request(Object.assign({ url, data, method: 'POST' }, extra || {}))
 
@@ -189,4 +220,4 @@ function postStream(url, data, onEvent, extra = {}) {
   })
 }
 
-module.exports = { BASE_URL, request, get, post, postStream, uploadImage, getToken, toLogin }
+module.exports = { BASE_URL, request, get, post, postStream, uploadImage, uploadAudio, getToken, toLogin }

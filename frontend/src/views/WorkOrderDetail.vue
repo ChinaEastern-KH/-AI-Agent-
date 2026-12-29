@@ -107,6 +107,54 @@
       </div>
     </div>
 
+    <!-- 跨部门协作调度 -->
+    <div class="panel" style="margin-top: 16px">
+      <div class="collab-head">
+        <h3 class="panel-title" style="margin: 0">跨部门协作调度</h3>
+        <el-button v-if="store.hasRole('ADMIN', 'DISPATCHER')" size="small" type="warning" plain @click="openCollab">＋ 发起跨部门协作</el-button>
+      </div>
+      <el-table :data="collabs" size="small" border empty-text="暂无跨部门协作任务（可向设备动力部、电气自动化部、安全环保部、生产调度部、信息技术部发起协作）">
+        <el-table-column prop="deptName" label="协作部门" width="120" />
+        <el-table-column prop="task" label="协作任务" min-width="220" />
+        <el-table-column label="对接人" width="110"><template #default="{ row }">{{ row.contact || '-' }}</template></el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === '已完成' ? 'success' : (row.status === '处理中' ? 'primary' : 'warning')">{{ row.status }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="creatorName" label="发起人" width="90" />
+        <el-table-column prop="createdAt" label="发起时间" width="160" />
+        <el-table-column v-if="store.hasRole('ADMIN', 'DISPATCHER')" label="操作" width="150">
+          <template #default="{ row }">
+            <el-button v-if="row.status === '待响应'" link type="primary" size="small" @click="changeCollab(row, '处理中')">开始处理</el-button>
+            <el-button v-if="row.status !== '已完成'" link type="success" size="small" @click="changeCollab(row, '已完成')">标记完成</el-button>
+            <span v-else class="muted">{{ (row.doneAt || '').slice(5, 16) }} 完成</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <!-- 跨部门协作新增 -->
+    <el-dialog v-model="collabVisible" title="发起跨部门协作调度" width="500px">
+      <el-form label-width="92px">
+        <el-form-item label="协作部门" required>
+          <el-select v-model="collabForm.deptCode" placeholder="选择部门" style="width: 100%">
+            <el-option v-for="d in depts" :key="d.code" :label="d.name" :value="d.code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="协作任务" required>
+          <el-input v-model="collabForm.task" type="textarea" :rows="3" maxlength="200" show-word-limit placeholder="如：立即断电并检查主回路，配合隔离故障点" />
+        </el-form-item>
+        <el-form-item label="对接人">
+          <el-input v-model="collabForm.contact" placeholder="可选，如：电气值班 张工" maxlength="40" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="collabVisible = false">取消</el-button>
+        <el-button type="warning" :loading="collabSaving" @click="submitCollab">发起协作</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 智能派单 / 派单 -->
     <el-dialog v-model="assignVisible" title="智能派单推荐（负载 + 经验 + 满意度综合打分）" width="680px">
       <div v-loading="recLoading">
@@ -226,15 +274,17 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore, STATUS_LABELS, STATUS_TAG_TYPE, URGENCY_TAG_TYPE, ACTION_LABELS } from '../stores/user'
+// 跨部门协作数据
 import {
   getWorkOrder, assignWorkOrder, acceptWorkOrder, completeWorkOrder, archiveWorkOrder, cancelWorkOrder,
-  getEngineers, getSpareParts, askAi, rateWorkOrder, getDispatchRecommend, autoAssignWorkOrder
+  getEngineers, getSpareParts, askAi, rateWorkOrder, getDispatchRecommend, autoAssignWorkOrder,
+  getOrderCollabs, createCollab, updateCollabStatus, getCollabDepts
 } from '../api'
 
 const route = useRoute()
 const router = useRouter()
 const store = useUserStore()
-const LOG_TYPES = { CREATE: 'danger', ASSIGN: 'warning', ACCEPT: 'primary', COMPLETE: 'primary', ARCHIVE: 'success', CANCEL: 'info', RATE: 'warning' }
+const LOG_TYPES = { CREATE: 'danger', ASSIGN: 'warning', ACCEPT: 'primary', COMPLETE: 'primary', ARCHIVE: 'success', CANCEL: 'info', RATE: 'warning', COLLAB: 'warning' }
 const STEP_INDEX = { 待派单: 0, 待接单: 1, 维修中: 2, 待验收: 3, 已归档: 5 }
 
 const loading = ref(false)
@@ -272,6 +322,50 @@ const aiVisible = ref(false)
 const aiLoading = ref(false)
 const aiResult = ref(null)
 
+const collabs = ref([])
+const depts = ref([])
+const collabVisible = ref(false)
+const collabSaving = ref(false)
+const collabForm = reactive({ deptCode: '', task: '', contact: '' })
+
+async function loadCollabs() {
+  try {
+    collabs.value = await getOrderCollabs(route.params.id)
+  } catch (e) { collabs.value = [] }
+}
+
+function openCollab() {
+  if (!depts.value.length) {
+    getCollabDepts().then((d) => { depts.value = d || [] }).catch(() => {})
+  }
+  collabForm.deptCode = ''
+  collabForm.task = ''
+  collabForm.contact = ''
+  collabVisible.value = true
+}
+
+async function submitCollab() {
+  if (!collabForm.deptCode) return ElMessage.warning('请选择协作部门')
+  if (!collabForm.task.trim()) return ElMessage.warning('请填写协作任务')
+  collabSaving.value = true
+  try {
+    await createCollab(order.id, { ...collabForm })
+    ElMessage.success('已发起跨部门协作调度')
+    collabVisible.value = false
+    await loadCollabs()
+    await load()
+  } finally {
+    collabSaving.value = false
+  }
+}
+
+async function changeCollab(row, status) {
+  await updateCollabStatus(row.id, { status })
+  ElMessage.success(status === '已完成' ? '协作任务已完成' : '协作任务已开始处理')
+  await loadCollabs()
+  await load()
+}
+
 async function load() {
   loading.value = true
   try {
@@ -284,6 +378,7 @@ async function load() {
         list.forEach((p) => { partMap[p.id] = p })
       } catch (e) { /* ignore */ }
     }
+    loadCollabs()
   } finally {
     loading.value = false
   }
@@ -440,4 +535,5 @@ onMounted(load)
 .cite-item { padding: 8px 10px; border-left: 3px solid #c99a4b; background: #fcf9f4; margin-bottom: 6px; font-size: 12.5px; }
 .cite-text { margin-top: 2px; line-height: 1.6; }
 @media (max-width: 1200px) { .grid-main { grid-template-columns: 1fr; } }
+.collab-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 </style>

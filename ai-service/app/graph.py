@@ -1,18 +1,20 @@
 # -*- coding: utf-8 -*-
 """Neo4j 知识图谱（GraphRAG 增强检索）：
 - 从 MySQL 的设备台账、设备类别、历史已归档工单（故障类型 + 备件消耗）、知识文档、备件构建实体关系图；
-- 节点：DeviceCategory / Device / Fault / Part / Document
-- 关系：BELONGS_TO、HAS_FAULT、OCCURS_ON、RESOLVED_BY、MENTIONS
-- 检索：识别问题中的设备 / 故障 / 类别 / 备件实体，沿 1~2 跳关系召回关联故障、备件与知识文档，
+- 节点：DeviceCategory / Device / Fault / Part / Document / Cause（故障原因）/ Solution（维修方案）
+- 关系：BELONGS_TO、HAS_FAULT、OCCURS_ON、RESOLVED_BY、MENTIONS、FAULT_CAUSED_BY、FAULT_SOLVED_BY
+  （Cause/Solution 由 ai-service/app/triples.py 调用大模型从知识切片抽取，落库 knowledge_triple 后入图）
+- 检索：识别问题中的设备 / 故障 / 类别 / 备件实体，沿 1~2 跳关系召回关联故障、原因、维修方案、备件与知识文档，
   为向量检索提供文档加权（graph boost）并把结构化图谱事实注入生成上下文。
-- Neo4j 不可用时自动降级：图谱增强静默关闭，不影响原有 RAG 链路。
+- Neo4j 不可用时自动降级：若 knowledge_triple 表中有当前租户的抽取结果，仍以「三元组事实」方式注入
+  故障原因/维修方案（不依赖 Neo4j）；否则图谱增强静默关闭，不影响原有 RAG 链路。
 """
 import logging
-import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from .config import settings
 from .db import query_all
+from .tenant import current_tenant
 
 logger = logging.getLogger("aiops.graph")
 
@@ -77,6 +79,20 @@ def question_faults(name: str, question: str) -> bool:
     return any(t in question for t in terms)
 
 
+def _load_triples(tid: int) -> List[Dict[str, Any]]:
+    """读取当前租户的故障原因/维修方案三元组（表不存在时返回空）。"""
+    try:
+        return query_all(
+            "SELECT t.id, t.doc_id, t.fault_name, t.cause, t.solution, t.evidence, t.method, "
+            "d.title AS doc_title FROM knowledge_triple t LEFT JOIN knowledge_doc d ON d.id = t.doc_id "
+            "WHERE t.tenant_id = %s ORDER BY t.id",
+            (tid,),
+        )
+    except Exception as e:
+        logger.debug("读取 knowledge_triple 失败（表可能尚未创建）：%s", e)
+        return []
+
+
 class KnowledgeGraph:
 
     def __init__(self):
@@ -104,57 +120,62 @@ class KnowledgeGraph:
         return self.driver is not None
 
     # ------------------------------------------------------------------ 状态
-    def brief(self) -> Dict[str, Any]:
+    def brief(self, tenant_id: Optional[int] = None) -> Dict[str, Any]:
         if not self.connected:
             return {"enabled": self.enabled, "connected": False, "backend": self.backend, "uri": self.uri, "error": self.error}
         try:
+            tid = int(tenant_id) if tenant_id else current_tenant()
             with self.driver.session() as s:
-                nodes = s.run("MATCH (n) RETURN count(n) AS c").single()["c"]
-                rels = s.run("MATCH ()-[r]->() RETURN count(r) AS c").single()["c"]
+                nodes = s.run("MATCH (n {tenant_id: $tid}) RETURN count(n) AS c", tid=tid).single()["c"]
+                rels = s.run("MATCH (a {tenant_id: $tid})-[r]->(b {tenant_id: $tid}) RETURN count(r) AS c", tid=tid).single()["c"]
             return {"enabled": True, "connected": True, "backend": self.backend, "uri": self.uri, "nodes": nodes, "relationships": rels}
         except Exception as e:
             return {"enabled": True, "connected": False, "backend": self.backend, "uri": self.uri, "error": str(e)}
 
-    def stats(self) -> Dict[str, Any]:
+    def stats(self, tenant_id: Optional[int] = None) -> Dict[str, Any]:
         if not self.connected:
             return {"enabled": self.enabled, "connected": False, "backend": self.backend, "uri": self.uri, "error": self.error}
         try:
+            tid = int(tenant_id) if tenant_id else current_tenant()
             with self.driver.session() as s:
                 labels = {r["label"]: r["c"] for r in s.run(
-                    "MATCH (n) UNWIND labels(n) AS label RETURN label, count(*) AS c ORDER BY c DESC")}
+                    "MATCH (n {tenant_id: $tid}) UNWIND labels(n) AS label RETURN label, count(*) AS c ORDER BY c DESC", tid=tid)}
                 types = {r["t"]: r["c"] for r in s.run(
-                    "MATCH ()-[r]->() UNWIND type(r) AS t RETURN t, count(*) AS c ORDER BY c DESC")}
-            out = self.brief()
+                    "MATCH (a {tenant_id: $tid})-[r]->(b {tenant_id: $tid}) UNWIND type(r) AS t RETURN t, count(*) AS c ORDER BY c DESC", tid=tid)}
+            out = self.brief(tid)
             out.update({"labels": labels, "relationTypes": types,
-                        "nodes": sum(labels.values()), "relationships": sum(types.values())})
+                        "nodes": sum(labels.values()), "relationships": sum(types.values()),
+                        "triples": len(_load_triples(tid))})
             return out
         except Exception as e:
             return {"enabled": True, "connected": False, "backend": self.backend, "uri": self.uri, "error": str(e)}
 
     # ------------------------------------------------------------------ 构建
-    def rebuild(self) -> Dict[str, Any]:
+    def rebuild(self, tenant_id: Optional[int] = None) -> Dict[str, Any]:
+        tid = int(tenant_id) if tenant_id else current_tenant()
         if not self.connected:
-            return {"rebuilt": False, "reason": "Neo4j 未连接", "error": self.error}
-        docs = query_all("SELECT id, title, source_type, content FROM knowledge_doc ORDER BY id")
-        categories = query_all("SELECT id, code, name FROM device_category ORDER BY id")
+            return {"rebuilt": False, "reason": "Neo4j 未连接", "error": self.error, "tenantId": tid}
+        docs = query_all("SELECT id, title, source_type, content FROM knowledge_doc WHERE tenant_id = %s ORDER BY id", (tid,))
+        categories = query_all("SELECT id, code, name FROM device_category WHERE tenant_id = %s ORDER BY id", (tid,))
         devices = query_all(
-            "SELECT id, device_no, name, model, location, status, category_id FROM device ORDER BY id")
-        parts = query_all("SELECT id, part_no, name, model FROM spare_part ORDER BY id")
+            "SELECT id, device_no, name, model, location, status, category_id FROM device WHERE tenant_id = %s ORDER BY id", (tid,))
+        parts = query_all("SELECT id, part_no, name, model FROM spare_part WHERE tenant_id = %s ORDER BY id", (tid,))
         dev_faults = query_all(
             "SELECT device_id, fault_type, COUNT(*) AS c FROM work_order "
-            "WHERE status = '已归档' AND fault_type IS NOT NULL AND fault_type <> '' "
-            "GROUP BY device_id, fault_type")
+            "WHERE tenant_id = %s AND status = '已归档' AND fault_type IS NOT NULL AND fault_type <> '' "
+            "GROUP BY device_id, fault_type", (tid,))
         fault_parts = query_all(
             "SELECT wo.fault_type AS fault_type, wp.part_id AS part_id, wp.part_name AS part_name, COUNT(*) AS c "
             "FROM work_order wo JOIN work_order_part wp ON wp.order_id = wo.id "
-            "WHERE wo.status = '已归档' AND wo.fault_type IS NOT NULL AND wo.fault_type <> '' "
-            "GROUP BY wo.fault_type, wp.part_id, wp.part_name")
+            "WHERE wo.tenant_id = %s AND wo.status = '已归档' AND wo.fault_type IS NOT NULL AND wo.fault_type <> '' "
+            "GROUP BY wo.fault_type, wp.part_id, wp.part_name", (tid,))
 
+        triples = _load_triples(tid)
         dev_cat = {int(d["id"]): int(d["category_id"]) for d in devices}
-        fault_names = sorted({r["fault_type"] for r in dev_faults})
+        fault_names = sorted({r["fault_type"] for r in dev_faults} | {t["fault_name"] for t in triples if t.get("fault_name")})
         fault_set = set(fault_names)
 
-        # 文档提及的故障：按故障词表匹配（排除“历史案例汇编”式全命中导致的噪声由匹配规则本身控制）
+        # 文档提及的故障：按故障词表匹配
         doc_texts = {int(d["id"]): (d.get("title") or "") + "\n" + (d.get("content") or "") for d in docs}
         doc_fault_rows = []
         for d in docs:
@@ -195,57 +216,82 @@ class KnowledgeGraph:
         fp_rows = [{"fault": r["fault_type"], "part_id": int(r["part_id"]), "count": int(r["c"])} for r in fault_parts
                    if r["fault_type"] in fault_set]
 
+        # 原因 / 维修方案节点与关系（来自 knowledge_triple 表）
+        cause_names = sorted({(t.get("cause") or "").strip() for t in triples if (t.get("cause") or "").strip()})
+        solution_names = sorted({(t.get("solution") or "").strip() for t in triples if (t.get("solution") or "").strip()})
+        cause_rows = [{"fault": t["fault_name"], "cause": t["cause"].strip(), "doc_id": int(t["doc_id"]) if t.get("doc_id") else None,
+                       "evidence": (t.get("evidence") or "")[:200], "method": t.get("method") or ""}
+                      for t in triples if (t.get("cause") or "").strip() and t["fault_name"] in fault_set]
+        solution_rows = [{"fault": t["fault_name"], "solution": t["solution"].strip(), "doc_id": int(t["doc_id"]) if t.get("doc_id") else None,
+                          "evidence": (t.get("evidence") or "")[:200], "method": t.get("method") or ""}
+                         for t in triples if (t.get("solution") or "").strip() and t["fault_name"] in fault_set]
+
         with self.driver.session() as s:
-            s.run("MATCH (n) DETACH DELETE n")
+            # 仅清理当前租户的子图，不影响其他租户
+            s.run("MATCH (n {tenant_id: $tid}) DETACH DELETE n", tid=tid)
             if categories:
-                s.run("UNWIND $rows AS r CREATE (:DeviceCategory {id: r.id, code: r.code, name: r.name})", rows=[
-                    {"id": int(c["id"]), "code": c["code"], "name": c["name"]} for c in categories])
+                s.run("UNWIND $rows AS r CREATE (:DeviceCategory {id: r.id, code: r.code, name: r.name, tenant_id: $tid})",
+                      rows=[{"id": int(c["id"]), "code": c["code"], "name": c["name"]} for c in categories], tid=tid)
             if devices:
                 s.run("UNWIND $rows AS r CREATE (:Device {id: r.id, device_no: r.device_no, name: r.name, "
-                      "model: r.model, location: r.location, status: r.status})", rows=[
+                      "model: r.model, location: r.location, status: r.status, tenant_id: $tid})", rows=[
                     {"id": int(d["id"]), "device_no": d["device_no"], "name": d["name"], "model": d.get("model"),
-                     "location": d.get("location"), "status": d.get("status")} for d in devices])
+                     "location": d.get("location"), "status": d.get("status")} for d in devices], tid=tid)
             if docs:
-                s.run("UNWIND $rows AS r CREATE (:Document {id: r.id, title: r.title, source_type: r.source_type})", rows=[
-                    {"id": int(d["id"]), "title": d["title"], "source_type": d.get("source_type")} for d in docs])
+                s.run("UNWIND $rows AS r CREATE (:Document {id: r.id, title: r.title, source_type: r.source_type, tenant_id: $tid})",
+                      rows=[{"id": int(d["id"]), "title": d["title"], "source_type": d.get("source_type")} for d in docs], tid=tid)
             if fault_names:
-                s.run("UNWIND $rows AS r CREATE (:Fault {name: r.name})", rows=[{"name": n} for n in fault_names])
+                s.run("UNWIND $rows AS r CREATE (:Fault {name: r.name, tenant_id: $tid})", rows=[{"name": n} for n in fault_names], tid=tid)
             if parts:
-                s.run("UNWIND $rows AS r CREATE (:Part {id: r.id, part_no: r.part_no, name: r.name, model: r.model})", rows=[
-                    {"id": int(p["id"]), "part_no": p["part_no"], "name": p["name"], "model": p.get("model")} for p in parts])
+                s.run("UNWIND $rows AS r CREATE (:Part {id: r.id, part_no: r.part_no, name: r.name, model: r.model, tenant_id: $tid})", rows=[
+                    {"id": int(p["id"]), "part_no": p["part_no"], "name": p["name"], "model": p.get("model")} for p in parts], tid=tid)
+            if cause_names:
+                s.run("UNWIND $rows AS r CREATE (:Cause {name: r.name, tenant_id: $tid})", rows=[{"name": n} for n in cause_names], tid=tid)
+            if solution_names:
+                s.run("UNWIND $rows AS r CREATE (:Solution {name: r.name, tenant_id: $tid})", rows=[{"name": n} for n in solution_names], tid=tid)
             if devices:
-                s.run("UNWIND $rows AS r MATCH (d:Device {id: r.device_id}), (c:DeviceCategory {id: r.category_id}) "
+                s.run("UNWIND $rows AS r MATCH (d:Device {id: r.device_id, tenant_id: $tid}), (c:DeviceCategory {id: r.category_id, tenant_id: $tid}) "
                       "CREATE (d)-[:BELONGS_TO]->(c)", rows=[
-                    {"device_id": int(d["id"]), "category_id": int(d["category_id"])} for d in devices])
+                    {"device_id": int(d["id"]), "category_id": int(d["category_id"])} for d in devices], tid=tid)
             if dev_faults:
-                s.run("UNWIND $rows AS r MATCH (d:Device {id: r.device_id}), (f:Fault {name: r.fault}) "
+                s.run("UNWIND $rows AS r MATCH (d:Device {id: r.device_id, tenant_id: $tid}), (f:Fault {name: r.fault, tenant_id: $tid}) "
                       "CREATE (d)-[:HAS_FAULT {count: r.count}]->(f)", rows=[
-                    {"device_id": int(r["device_id"]), "fault": r["fault_type"], "count": int(r["c"])} for r in dev_faults])
+                    {"device_id": int(r["device_id"]), "fault": r["fault_type"], "count": int(r["c"])} for r in dev_faults], tid=tid)
             if fault_cat_rows:
-                s.run("UNWIND $rows AS r MATCH (f:Fault {name: r.fault}), (c:DeviceCategory {id: r.category_id}) "
-                      "CREATE (f)-[:OCCURS_ON]->(c)", rows=fault_cat_rows)
+                s.run("UNWIND $rows AS r MATCH (f:Fault {name: r.fault, tenant_id: $tid}), (c:DeviceCategory {id: r.category_id, tenant_id: $tid}) "
+                      "CREATE (f)-[:OCCURS_ON]->(c)", rows=fault_cat_rows, tid=tid)
             if fp_rows:
-                s.run("UNWIND $rows AS r MATCH (f:Fault {name: r.fault}), (p:Part {id: r.part_id}) "
-                      "CREATE (f)-[:RESOLVED_BY {count: r.count}]->(p)", rows=fp_rows)
+                s.run("UNWIND $rows AS r MATCH (f:Fault {name: r.fault, tenant_id: $tid}), (p:Part {id: r.part_id, tenant_id: $tid}) "
+                      "CREATE (f)-[:RESOLVED_BY {count: r.count}]->(p)", rows=fp_rows, tid=tid)
             if doc_fault_rows:
-                s.run("UNWIND $rows AS r MATCH (d:Document {id: r.doc_id}), (f:Fault {name: r.fault}) "
-                      "CREATE (d)-[:MENTIONS {kind: '故障'}]->(f)", rows=doc_fault_rows)
+                s.run("UNWIND $rows AS r MATCH (d:Document {id: r.doc_id, tenant_id: $tid}), (f:Fault {name: r.fault, tenant_id: $tid}) "
+                      "CREATE (d)-[:MENTIONS {kind: '故障'}]->(f)", rows=doc_fault_rows, tid=tid)
             if doc_cat_rows:
-                s.run("UNWIND $rows AS r MATCH (d:Document {id: r.doc_id}), (c:DeviceCategory {id: r.category_id}) "
-                      "CREATE (d)-[:MENTIONS {kind: '设备类别'}]->(c)", rows=doc_cat_rows)
+                s.run("UNWIND $rows AS r MATCH (d:Document {id: r.doc_id, tenant_id: $tid}), (c:DeviceCategory {id: r.category_id, tenant_id: $tid}) "
+                      "CREATE (d)-[:MENTIONS {kind: '设备类别'}]->(c)", rows=doc_cat_rows, tid=tid)
             if doc_part_rows:
-                s.run("UNWIND $rows AS r MATCH (d:Document {id: r.doc_id}), (p:Part {id: r.part_id}) "
-                      "CREATE (d)-[:MENTIONS {kind: '备件'}]->(p)", rows=doc_part_rows)
+                s.run("UNWIND $rows AS r MATCH (d:Document {id: r.doc_id, tenant_id: $tid}), (p:Part {id: r.part_id, tenant_id: $tid}) "
+                      "CREATE (d)-[:MENTIONS {kind: '备件'}]->(p)", rows=doc_part_rows, tid=tid)
+            if cause_rows:
+                s.run("UNWIND $rows AS r MATCH (f:Fault {name: r.fault, tenant_id: $tid}), (c:Cause {name: r.cause, tenant_id: $tid}) "
+                      "CREATE (f)-[:FAULT_CAUSED_BY {doc_id: r.doc_id, method: r.method}]->(c)", rows=cause_rows, tid=tid)
+            if solution_rows:
+                s.run("UNWIND $rows AS r MATCH (f:Fault {name: r.fault, tenant_id: $tid}), (s:Solution {name: r.solution, tenant_id: $tid}) "
+                      "CREATE (f)-[:FAULT_SOLVED_BY {doc_id: r.doc_id, method: r.method}]->(s)", rows=solution_rows, tid=tid)
 
-        brief = self.brief()
+        brief = self.brief(tid)
         result = {
             "rebuilt": True,
+            "tenantId": tid,
             "nodes": brief.get("nodes", 0),
             "relationships": brief.get("relationships", 0),
             "faults": len(fault_names),
             "documents": len(docs),
             "devices": len(devices),
             "parts": len(parts),
+            "causes": len(cause_names),
+            "solutions": len(solution_names),
+            "triples": len(triples),
             "docFaultLinks": len(doc_fault_rows),
             "docCategoryLinks": len(doc_cat_rows),
             "docPartLinks": len(doc_part_rows),
@@ -254,11 +300,63 @@ class KnowledgeGraph:
         return result
 
     # ------------------------------------------------------------------ 检索
-    def search(self, question: str, device: Optional[Dict[str, Any]] = None, max_faults: int = 6) -> Dict[str, Any]:
-        """图谱增强检索：返回图谱事实（facts）、关联文档标题（docTitles）、故障、备件。"""
-        empty = {"enabled": bool(self.connected), "facts": [], "docTitles": [], "faults": [], "parts": []}
-        if not self.connected:
+    def _triple_facts(self, question: str, tid: int, device: Optional[Dict[str, Any]] = None,
+                      max_faults: int = 4) -> Dict[str, Any]:
+        """Neo4j 未连接时的降级召回：直接从 knowledge_triple 表匹配故障原因/维修方案事实。"""
+        triples = _load_triples(tid)
+        empty = {"enabled": False, "facts": [], "docTitles": [], "faults": [], "parts": [], "tripleFallback": True}
+        if not triples:
             return empty
+        q = (question or "").strip()
+        candidates: List[str] = []
+        for t in triples:
+            fn = t.get("fault_name") or ""
+            if fn and fn not in candidates and question_faults(fn, q):
+                candidates.append(fn)
+        if device and isinstance(device, dict) and device.get("id"):
+            try:
+                rows = query_all(
+                    "SELECT DISTINCT fault_type FROM work_order WHERE tenant_id = %s AND device_id = %s "
+                    "AND status = '已归档' AND fault_type IS NOT NULL AND fault_type <> ''",
+                    (tid, int(device["id"])))
+                for r in rows:
+                    fn = r.get("fault_type") or ""
+                    if fn and fn not in candidates and question_faults(fn, q):
+                        candidates.append(fn)
+            except Exception:
+                pass
+        facts: List[Dict[str, str]] = []
+        doc_titles: List[str] = []
+        matched: List[str] = []
+        for fn in candidates[:max_faults]:
+            matched.append(fn)
+            causes, sols = [], []
+            for t in triples:
+                if t.get("fault_name") != fn:
+                    continue
+                c, s = (t.get("cause") or "").strip(), (t.get("solution") or "").strip()
+                if c and c not in causes:
+                    causes.append(c)
+                if s and s not in sols:
+                    sols.append(s)
+                title = t.get("doc_title")
+                if title and title not in doc_titles:
+                    doc_titles.append(title)
+            if causes:
+                facts.append({"subject": fn, "relation": "可能原因", "object": "；".join(causes[:4])})
+            if sols:
+                facts.append({"subject": fn, "relation": "维修方案", "object": "；".join(sols[:3])})
+            if len(facts) >= 12:
+                break
+        return {"enabled": False, "facts": facts, "docTitles": doc_titles, "faults": matched, "parts": [], "tripleFallback": True}
+
+    def search(self, question: str, device: Optional[Dict[str, Any]] = None, max_faults: int = 6,
+               tenant_id: Optional[int] = None) -> Dict[str, Any]:
+        """图谱增强检索：返回图谱事实（facts）、关联文档标题（docTitles）、故障、备件。"""
+        tid = int(tenant_id) if tenant_id else current_tenant()
+        if not self.connected:
+            # Neo4j 不可用：用 knowledge_triple 表兜底提供原因/维修方案事实（无表则返回空）
+            return self._triple_facts(question, tid, device)
         q = (question or "").strip()
         try:
             with self.driver.session() as s:
@@ -268,7 +366,7 @@ class KnowledgeGraph:
                 part_names: List[str] = []
 
                 def add_fact(subject: str, relation: str, obj: str):
-                    if obj and obj not in (None, "None") and len(facts) < 14:
+                    if obj and obj not in (None, "None") and len(facts) < 16:
                         facts.append({"subject": subject, "relation": relation, "object": obj})
 
                 def collect_fault(fname: str, prefix: str = ""):
@@ -276,13 +374,18 @@ class KnowledgeGraph:
                         return
                     fault_names.append(fname)
                     rec = s.run(
-                        "MATCH (f:Fault {name: $name}) "
+                        "MATCH (f:Fault {name: $name, tenant_id: $tid}) "
                         "OPTIONAL MATCH (doc:Document)-[:MENTIONS]->(f) "
                         "OPTIONAL MATCH (f)-[:RESOLVED_BY]->(p:Part) "
-                        "RETURN collect(DISTINCT doc.title) AS docs, collect(DISTINCT p.name) AS parts",
-                        name=fname).single()
+                        "OPTIONAL MATCH (f)-[:FAULT_CAUSED_BY]->(c:Cause) "
+                        "OPTIONAL MATCH (f)-[:FAULT_SOLVED_BY]->(sol:Solution) "
+                        "RETURN collect(DISTINCT doc.title) AS docs, collect(DISTINCT p.name) AS parts, "
+                        "collect(DISTINCT c.name) AS causes, collect(DISTINCT sol.name) AS solutions",
+                        name=fname, tid=tid).single()
                     docs = [d for d in (rec["docs"] or []) if d] if rec else []
                     ps = [p for p in (rec["parts"] or []) if p] if rec else []
+                    cs = [c for c in (rec["causes"] or []) if c] if rec else []
+                    ss = [x for x in (rec["solutions"] or []) if x] if rec else []
                     for t in docs:
                         if t not in doc_titles:
                             doc_titles.append(t)
@@ -291,19 +394,23 @@ class KnowledgeGraph:
                             part_names.append(p)
                     if docs:
                         add_fact(prefix + fname, "参考文档", "《" + "》《".join(docs[:3]) + "》")
+                    if cs:
+                        add_fact(prefix + fname, "可能原因", "；".join(cs[:4]))
+                    if ss:
+                        add_fact(prefix + fname, "维修方案", "；".join(ss[:3]))
                     if ps:
                         add_fact(prefix + fname, "常用备件", "、".join(ps[:4]))
 
                 # 1) 设备种子：设备 -> 类别 / 历史故障；类别 -> 常见故障
                 if device and device.get("device_no"):
                     rec = s.run(
-                        "MATCH (d:Device {device_no: $no})-[:BELONGS_TO]->(c:DeviceCategory) "
+                        "MATCH (d:Device {device_no: $no, tenant_id: $tid})-[:BELONGS_TO]->(c:DeviceCategory) "
                         "OPTIONAL MATCH (d)-[h:HAS_FAULT]->(f:Fault) "
                         "OPTIONAL MATCH (c)<-[:OCCURS_ON]-(cf:Fault) "
                         "RETURN d.name AS dname, c.name AS cname, "
                         "collect(DISTINCT {name: f.name, count: h.count}) AS dfaults, "
                         "collect(DISTINCT cf.name) AS cfaults",
-                        no=device["device_no"]).single()
+                        no=device["device_no"], tid=tid).single()
                     if rec:
                         dname = rec["dname"]
                         add_fact(dname, "属于设备类别", rec["cname"])
@@ -317,36 +424,35 @@ class KnowledgeGraph:
                                 collect_fault(n)
 
                 # 2) 问题中直接提到的故障 / 类别
-                all_faults = [r["name"] for r in s.run("MATCH (f:Fault) RETURN f.name AS name")]
+                all_faults = [r["name"] for r in s.run("MATCH (f:Fault {tenant_id: $tid}) RETURN f.name AS name", tid=tid)]
                 for f in all_faults:
                     if question_faults(f, q):
                         collect_fault(f)
 
-                cats = s.run("MATCH (c:DeviceCategory) RETURN c.code AS code, c.name AS name").data()
+                cats = s.run("MATCH (c:DeviceCategory {tenant_id: $tid}) RETURN c.code AS code, c.name AS name", tid=tid).data()
                 for c in cats:
                     kws = CATEGORY_KEYWORDS.get(c["code"], []) + [c["name"]]
                     if any(k and k in q for k in kws):
                         recs = s.run(
-                            "MATCH (f:Fault)-[:OCCURS_ON]->(c:DeviceCategory {code: $code}) "
+                            "MATCH (f:Fault)-[:OCCURS_ON]->(c:DeviceCategory {code: $code, tenant_id: $tid}) "
                             "OPTIONAL MATCH (f)<-[h:HAS_FAULT]-(:Device) "
                             "RETURN f.name AS name, count(h) AS c ORDER BY c DESC LIMIT 3",
-                            code=c["code"]).data()
+                            code=c["code"], tid=tid).data()
                         for r in recs:
                             if r["name"] not in fault_names and len(fault_names) < max_faults:
                                 collect_fault(r["name"], prefix="")
 
                 # 3) 问题中提到的备件
-                for p in s.run("MATCH (p:Part) RETURN p.name AS name, p.model AS model").data():
+                for p in s.run("MATCH (p:Part {tenant_id: $tid}) RETURN p.name AS name, p.model AS model", tid=tid).data():
                     if p["name"] and p["name"] in q:
                         if p["name"] not in part_names:
                             part_names.append(p["name"])
                         linked = s.run(
-                            "MATCH (f:Fault)-[:RESOLVED_BY]->(p:Part {name: $name}) RETURN f.name AS f LIMIT 3",
-                            name=p["name"]).data()
+                            "MATCH (f:Fault)-[:RESOLVED_BY]->(p:Part {name: $name, tenant_id: $tid}) RETURN f.name AS f LIMIT 3",
+                            name=p["name"], tid=tid).data()
                         for r in linked:
                             add_fact(p["name"], "可处理故障", r["f"])
 
-                # 4) 同类设备活跃告警? 不查 MySQL，保持图谱纯图查询
                 return {
                     "enabled": True,
                     "facts": facts,

@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""MySQL 只读访问：知识文档、设备台账、设备运行参数"""
+"""MySQL 只读访问：知识文档、设备台账、设备运行参数（按当前租户隔离）"""
 from typing import Any, Dict, List, Optional
 
 import pymysql
 from pymysql.cursors import DictCursor
 
 from .config import settings
+from .tenant import current_tenant
 
 
 def _connect():
@@ -52,31 +53,54 @@ def query_all(sql: str, args: Optional[tuple] = None) -> List[Dict[str, Any]]:
         conn.close()
 
 
-def fetch_docs() -> List[Dict[str, Any]]:
-    return query_all("SELECT id, title, source_type, content FROM knowledge_doc ORDER BY id")
+def fetch_docs(tenant_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    tid = int(tenant_id) if tenant_id else current_tenant()
+    return query_all(
+        "SELECT id, title, source_type, content FROM knowledge_doc WHERE tenant_id = %s ORDER BY id",
+        (tid,),
+    )
 
 
-def fetch_doc(doc_id: int) -> Optional[Dict[str, Any]]:
-    rows = query_all("SELECT id, title, source_type, content FROM knowledge_doc WHERE id = %s", (doc_id,))
-    return rows[0] if rows else None
+def fetch_doc_ids(tenant_id: Optional[int] = None) -> List[int]:
+    tid = int(tenant_id) if tenant_id else current_tenant()
+    rows = query_all("SELECT id FROM knowledge_doc WHERE tenant_id = %s", (tid,))
+    return [int(r["id"]) for r in rows]
 
 
-def fetch_devices() -> List[Dict[str, Any]]:
-    return query_all("SELECT id, device_no, name, model, location, status, run_hours, remark FROM device ORDER BY id")
-
-
-def fetch_device(device_id: int) -> Optional[Dict[str, Any]]:
+def fetch_doc(doc_id: int, tenant_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    tid = int(tenant_id) if tenant_id else current_tenant()
     rows = query_all(
-        "SELECT id, device_no, name, model, location, status, run_hours, remark FROM device WHERE id = %s",
-        (device_id,),
+        "SELECT id, title, source_type, content FROM knowledge_doc WHERE id = %s AND tenant_id = %s",
+        (doc_id, tid),
     )
     return rows[0] if rows else None
 
 
-def fetch_metrics(device_id: int) -> List[Dict[str, Any]]:
+def fetch_devices(tenant_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    tid = int(tenant_id) if tenant_id else current_tenant()
+    return query_all(
+        "SELECT id, device_no, name, model, location, status, run_hours, remark FROM device "
+        "WHERE tenant_id = %s ORDER BY id",
+        (tid,),
+    )
+
+
+def fetch_device(device_id: int, tenant_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    tid = int(tenant_id) if tenant_id else current_tenant()
     rows = query_all(
-        "SELECT metric_key, metric_name, metric_value, unit, collected_at FROM device_metric WHERE device_id = %s ORDER BY id",
-        (device_id,),
+        "SELECT id, device_no, name, model, location, status, run_hours, remark FROM device "
+        "WHERE id = %s AND tenant_id = %s",
+        (device_id, tid),
+    )
+    return rows[0] if rows else None
+
+
+def fetch_metrics(device_id: int, tenant_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    tid = int(tenant_id) if tenant_id else current_tenant()
+    rows = query_all(
+        "SELECT metric_key, metric_name, metric_value, unit, collected_at FROM device_metric "
+        "WHERE device_id = %s AND tenant_id = %s ORDER BY id",
+        (device_id, tid),
     )
     for r in rows:
         if r.get("metric_value") is not None:
@@ -84,9 +108,12 @@ def fetch_metrics(device_id: int) -> List[Dict[str, Any]]:
     return rows
 
 
-def fetch_all_metrics() -> List[Dict[str, Any]]:
+def fetch_all_metrics(tenant_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    tid = int(tenant_id) if tenant_id else current_tenant()
     rows = query_all(
-        "SELECT device_id, metric_key, metric_name, metric_value, unit FROM device_metric ORDER BY id"
+        "SELECT device_id, metric_key, metric_name, metric_value, unit FROM device_metric "
+        "WHERE tenant_id = %s ORDER BY id",
+        (tid,),
     )
     for r in rows:
         if r.get("metric_value") is not None:

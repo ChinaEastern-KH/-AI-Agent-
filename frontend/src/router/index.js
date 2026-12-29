@@ -22,8 +22,16 @@ const routes = [
       { path: 'ai', name: 'AiDiagnosis', component: () => import('../views/AiDiagnosis.vue'), meta: { title: 'AI 智能诊断' } },
       { path: 'knowledge', name: 'Knowledge', component: () => import('../views/Knowledge.vue'), meta: { title: '知识库管理' } },
       { path: 'spare-parts', name: 'SpareParts', component: () => import('../views/SpareParts.vue'), meta: { title: '备件管理' } },
-      { path: 'users', name: 'Users', component: () => import('../views/Users.vue'), meta: { title: '用户管理', roles: ['ADMIN'] } }
+      { path: 'users', name: 'Users', component: () => import('../views/Users.vue'), meta: { title: '用户管理', roles: ['ADMIN'] } },
+      { path: 'tenants', name: 'Tenants', component: () => import('../views/Tenants.vue'), meta: { title: '租户管理', roles: ['ADMIN'], platformOnly: true } }
     ]
+  },
+  {
+    // 可视化应急指挥大屏：独立全屏深色页面（不在 MainLayout 内）
+    path: '/command',
+    name: 'CommandCenter',
+    component: () => import('../views/CommandCenter.vue'),
+    meta: { title: '应急指挥大屏', roles: ['ADMIN', 'DISPATCHER'] }
   },
   { path: '/:pathMatch(.*)*', redirect: '/dashboard' }
 ]
@@ -41,13 +49,17 @@ router.beforeEach((to) => {
   if (!token) {
     return { path: '/login' }
   }
+  const user = JSON.parse(localStorage.getItem('aiops_user') || 'null')
   if (to.meta.roles && to.meta.roles.length) {
-    const user = JSON.parse(localStorage.getItem('aiops_user') || 'null')
     const own = user?.roles || []
     if (!to.meta.roles.some((r) => own.includes(r))) {
       ElMessage.warning('当前角色无权访问该页面')
       return { path: '/dashboard' }
     }
+  }
+  if (to.meta.platformOnly && user?.tenantCode !== 'default') {
+    ElMessage.warning('仅平台租户管理员可访问该页面')
+    return { path: '/dashboard' }
   }
   return true
 })

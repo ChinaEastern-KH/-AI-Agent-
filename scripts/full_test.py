@@ -92,6 +92,35 @@ def login(u, p=PWD):
     return call("POST", "/auth/login", None, {"username": u, "password": p})
 
 
+def login_t(u, p, tenant_code):
+    """带租户编码登录（多租户）"""
+    return call("POST", "/auth/login", None, {"username": u, "password": p, "tenantCode": tenant_code})
+
+
+def upload_file(path, token, filepath, filename="a.wav", ctype="audio/wav"):
+    """multipart/form-data 上传单文件（仅标准库，用于语音上报 /ai/asr）"""
+    boundary = "----aiops" + uuid.uuid4().hex
+    with open(filepath, "rb") as f:
+        content = f.read()
+    body = ((f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
+             f"Content-Type: {ctype}\r\n\r\n").encode("utf-8") + content + f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}", "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(API + path, data=body, method="POST", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            j = json.loads(resp.read().decode("utf-8"))
+            return j.get("code"), j.get("message"), j.get("data")
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            j = json.loads(raw.decode("utf-8"))
+            return j.get("code"), j.get("message"), j.get("data")
+        except Exception:
+            return e.code, raw.decode("utf-8", "ignore")[:200], None
+
+
 def db():
     return pymysql.connect(host="127.0.0.1", port=3307, user="root", password="", database="ai_ops",
                            charset="utf8mb4", autocommit=True)
@@ -687,16 +716,28 @@ if _tmp_ids:
     print(f"   已清理测试工单 {len(_tmp_ids)} 张（ids {_tmp_ids[0]}~{_tmp_ids[-1]}），后续图谱重建基于 53 张种子工单")
 _c.close()
 if not SKIP_GRAPH:
+    # 图谱期望口径：基础图 71 节点 / 202 关系（DeviceCategory 9 + Device 20 + Fault 22 + Part 12 + Document 8；
+    # BELONGS_TO 20 + HAS_FAULT 30 + OCCURS_ON 22 + RESOLVED_BY 21 + MENTIONS 109），
+    # 加上 knowledge_triple 抽取出的 Cause/Solution 节点与 FAULT_CAUSED_BY/FAULT_SOLVED_BY 关系（每条三元组各 1 条关系）
+    _conn = db(); _cur = _conn.cursor()
+    _cur.execute("SELECT COUNT(DISTINCT cause), COUNT(DISTINCT solution), COUNT(*) FROM knowledge_triple WHERE tenant_id=1")
+    DB_CAUSE, DB_SOL, DB_TRIPLE = _cur.fetchone()
+    _conn.close()
+    EXP_NODES = 71 + int(DB_CAUSE) + int(DB_SOL)
+    EXP_RELS = 202 + 2 * int(DB_TRIPLE)
     gs = ok("N1 图谱统计接口可用且已连接", call("GET", "/ai/graph/stats", ADM),
-            lambda d: d["enabled"] is True and d["connected"] is True and d["nodes"] >= 70 and d["relationships"] >= 190
-            and d["labels"].get("Fault", 0) >= 20 and d["labels"].get("Document") == 8 and "MENTIONS" in d["relationTypes"])
+            lambda d: d["enabled"] is True and d["connected"] is True and d["nodes"] >= EXP_NODES and d["relationships"] >= EXP_RELS
+            and d["labels"].get("Fault", 0) >= 20 and d["labels"].get("Document") == 8 and "MENTIONS" in d["relationTypes"]
+            and d["labels"].get("Cause") == DB_CAUSE and d["labels"].get("Solution") == DB_SOL
+            and d["relationTypes"].get("FAULT_CAUSED_BY") == DB_TRIPLE and d["relationTypes"].get("FAULT_SOLVED_BY") == DB_TRIPLE)
     ok("N2 操作工可只读图谱统计", call("GET", "/ai/graph/stats", OPR), lambda d: d["connected"] is True)
     err("N3 操作工无权重建图谱", call("POST", "/ai/graph/rebuild", OPR), 403)
     err("N4 工程师无权重建图谱", call("POST", "/ai/graph/rebuild", ENG), 403)
-    rb = ok("N5 管理员重建图谱：71 节点 / 202 关系 / 22 故障 / 8 文档", call("POST", "/ai/graph/rebuild", ADM, timeout=180),
-            lambda d: d["rebuilt"] is True and d["nodes"] == 71 and d["relationships"] == 202 and d["faults"] == 22 and d["documents"] == 8
-            and d["devices"] == 20 and d["parts"] == 12 and d["docFaultLinks"] > 0)
-    aist = ok("N6 /ai/status 返回图谱状态", call("GET", "/ai/status", OPR), lambda d: d["healthy"] is True and d.get("graph", {}).get("connected") is True and d["graph"]["nodes"] == 71)
+    rb = ok("N5 管理员重建图谱：基础图 + 三元组 Cause/Solution 节点与关系", call("POST", "/ai/graph/rebuild", ADM, timeout=180),
+            lambda d: d["rebuilt"] is True and d["nodes"] == EXP_NODES and d["relationships"] == EXP_RELS and d["faults"] == 22 and d["documents"] == 8
+            and d["devices"] == 20 and d["parts"] == 12 and d["causes"] == DB_CAUSE and d["solutions"] == DB_SOL
+            and d["triples"] == DB_TRIPLE and d["docFaultLinks"] > 0)
+    aist = ok("N6 /ai/status 返回图谱状态", call("GET", "/ai/status", OPR), lambda d: d["healthy"] is True and d.get("graph", {}).get("connected") is True and d["graph"]["nodes"] == EXP_NODES)
     gq = ok("N7 图谱查询：1号空压机 + 排气温度高", call("POST", "/ai/graph/query", ADM, {"question": "1号空压机排气温度高是什么原因？", "deviceId": 1}),
             lambda d: d["enabled"] is True and len(d["facts"]) >= 3 and len(d["docTitles"]) >= 1 and all(k in d["facts"][0] for k in ("subject", "relation", "object")))
     check("N7 图谱查询结果包含设备类别/历史故障/关联文档/常用备件", any("属于设备类别" == f["relation"] for f in gq["facts"]) and any("历史故障" == f["relation"] for f in gq["facts"])
@@ -873,6 +914,195 @@ err("O30 调度员无权手动执行数据库备份 403", call("POST", "/system/
 err("O30 操作工无权查看数据库备份列表 403", call("GET", "/system/backups", OPR), 403)
 
 # =====================================================================
+print("\n========== P. 多租户 / 应急指挥大屏 / 语音上报 / 图谱三元组 ==========")
+import os
+from pathlib import Path as _Path
+ROOT_DIR = _Path(__file__).resolve().parent.parent
+ASR_WAV = ROOT_DIR / ".runtime" / "asr_test.wav"
+T2_CODE = "fqtest"
+T2_ID = None
+
+# --- P1 多租户 ---
+ok("P1 平台管理员查看租户列表（含默认租户）", call("GET", "/tenants", ADM),
+   lambda d: isinstance(d, list) and any(t["code"] == "default" for t in d))
+err("P2 操作工访问租户管理被拒", call("GET", "/tenants", OPR), 403)
+err("P3 非法租户编码被拒", call("POST", "/tenants", ADM, {"code": "Bad Code", "name": "x", "adminUsername": "xx", "adminPassword": "123456"}), 400)
+# 清理上次异常中断可能残留的同名测试租户
+conn = db(); cur = conn.cursor()
+cur.execute("SELECT id FROM sys_tenant WHERE code=%s", (T2_CODE,)); _r = cur.fetchone()
+if _r:
+    _old = _r[0]
+    cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE tenant_id=%s)", (_old,))
+    cur.execute("DELETE FROM device WHERE tenant_id=%s", (_old,))
+    cur.execute("DELETE FROM device_category WHERE tenant_id=%s", (_old,))
+    cur.execute("DELETE FROM alert_rule WHERE tenant_id=%s", (_old,))
+    cur.execute("DELETE FROM sys_user_role WHERE user_id IN (SELECT id FROM sys_user WHERE tenant_id=%s)", (_old,))
+    cur.execute("DELETE FROM sys_user WHERE tenant_id=%s", (_old,))
+    cur.execute("DELETE FROM sys_tenant WHERE id=%s", (_old,))
+conn.close()
+tn = ok("P4 创建测试租户（初始化 9 类别 + 17 预警规则）",
+        call("POST", "/tenants", ADM, {"code": T2_CODE, "name": "分区测试厂", "adminUsername": "t2admin", "adminPassword": "123456", "adminRealName": "测试厂管理员"}),
+        lambda d: d.get("initCategories") == 9 and d.get("initAlertRules") == 17)
+T2_ID = tn["id"] if tn else None
+err("P5 重复租户编码被拒", call("POST", "/tenants", ADM, {"code": T2_CODE, "name": "重复", "adminUsername": "t2b", "adminPassword": "123456"}), 400)
+code, msg, l2 = login_t("t2admin", "123456", T2_CODE)
+check("P6 测试租户管理员登录成功并返回租户信息", code == 200 and l2 and l2["user"].get("tenantCode") == T2_CODE and l2["user"].get("tenantName") == "分区测试厂", f"code={code} msg={msg}")
+T2 = l2["token"] if l2 else None
+err("P7 不存在租户编码登录被拒", login_t("t2admin", "123456", "no_such_tenant"))
+ok("P8 /tenants/current 返回当前租户", call("GET", "/tenants/current", T2), lambda d: d["tenantCode"] == T2_CODE and d["tenantName"] == "分区测试厂")
+err("P9 子租户管理员不能访问租户管理", call("GET", "/tenants", T2), 400)
+ok("P10 子租户设备列表隔离为空", call("GET", "/devices?page=1&size=10", T2), lambda d: d["total"] == 0)
+ok("P11 子租户工单列表隔离为空", call("GET", "/work-orders?page=1&size=10", T2), lambda d: d["total"] == 0)
+ok("P12 子租户知识库隔离为空", call("GET", "/knowledge/docs", T2), lambda d: len(d) == 0)
+ok("P13 子租户看板数据为 0（缓存按键隔离）", call("GET", "/dashboard/summary", T2), lambda d: d["deviceTotal"] == 0 and d["orderTotal"] == 0)
+ok("P14 子租户指挥大屏 KPI 为 0", call("GET", "/command/overview", T2),
+   lambda d: d["kpi"]["deviceTotal"] == 0 and d["kpi"]["orderActive"] == 0 and d["kpi"]["alertOpen"] == 0)
+err("P15 子租户跨租户读取默认租户设备被拒", call("GET", "/devices/1", T2))
+err("P16 子租户跨租户读取默认租户工单被拒", call("GET", "/work-orders/1", T2))
+err("P17 子租户跨租户修改默认租户设备被拒", call("PUT", "/devices/1", T2, {"deviceNo": "DEV-KY-001", "name": "篡改", "categoryId": 1}))
+cats2 = ok("P18 子租户初始化 9 个设备类别", call("GET", "/device-categories", T2), lambda d: len(d) == 9)
+ky2 = next((c for c in (cats2 or []) if c["code"] == "COMPRESSOR"), (cats2 or [{}])[0])
+ok("P19 子租户初始化 17 条预警规则", call("GET", "/alerts/rules", T2), lambda d: len(d) == 17)
+t2dev = ok("P20 子租户可创建与默认租户同编号的设备（唯一索引按租户）",
+           call("POST", "/devices", T2, {"deviceNo": "DEV-KY-001", "name": "分区1号空压机", "categoryId": ky2.get("id"), "status": "正常"}),
+           lambda d: d["deviceNo"] == "DEV-KY-001")
+ok("P21 默认租户设备台账仍为 20 台（看不到子租户设备）", call("GET", "/devices?page=1&size=30", ADM), lambda d: d["total"] == 20)
+ok("P22 子租户设备台账仅自己创建的 1 台", call("GET", "/devices?page=1&size=10", T2),
+   lambda d: d["total"] == 1 and d["records"][0]["name"] == "分区1号空压机")
+ok("P23 停用测试租户", call("PUT", f"/tenants/{T2_ID}/status", ADM, {"status": 0}), lambda d: d["status"] == 0)
+err("P24 停用后测试租户无法登录", login_t("t2admin", "123456", T2_CODE))
+ok("P25 重新启用测试租户", call("PUT", f"/tenants/{T2_ID}/status", ADM, {"status": 1}), lambda d: d["status"] == 1)
+ok("P26 启用后可重新登录", login_t("t2admin", "123456", T2_CODE), lambda d: bool(d.get("token")))
+err("P27 非法租户状态被拒", call("PUT", f"/tenants/{T2_ID}/status", ADM, {"status": 9}), 400)
+err("P28 不存在的租户被拒", call("PUT", "/tenants/999999/status", ADM, {"status": 0}), 400)
+
+# --- P2 可视化应急指挥大屏 + 跨部门调度 ---
+ov = ok("P29 指挥大屏概览结构完整", call("GET", "/command/overview", ADM),
+        lambda d: all(k in d for k in ("kpi", "severeAlerts", "activeOrders", "engineerLoads", "deviceStatus", "alertTrend", "faultHeatmap", "collabs", "depts")))
+conn = db(); cur = conn.cursor()
+cur.execute("SELECT COUNT(*) FROM device WHERE tenant_id=1"); _dbt = cur.fetchone()[0]
+cur.execute("SELECT COUNT(*) FROM alert_record WHERE tenant_id=1 AND status='未处理'"); _dba = cur.fetchone()[0]
+conn.close()
+check("P30 大屏 KPI 与数据库一致（设备数 / 未处理预警）", ov and ov["kpi"]["deviceTotal"] == _dbt and ov["kpi"]["alertOpen"] == _dba,
+      f"api={ov['kpi'] if ov else None} db=({_dbt},{_dba})")
+ok("P31 协作部门字典 5 个", call("GET", "/command/depts", ADM), lambda d: len(d) == 5)
+err("P32 操作工访问指挥大屏被拒", call("GET", "/command/overview", OPR), 403)
+to = ok("P33 操作工上报临时故障工单",
+        call("POST", "/work-orders", OPR, {"deviceId": 1, "title": "FQ协作测试工单", "description": "跨部门协作调度流程自动化测试，请勿处理", "faultType": "机械故障", "urgency": "低"}),
+        lambda d: d["status"] == "待派单")
+TOID = to["id"] if to else None
+cb = ok("P34 调度员新建跨部门协作任务（待响应）",
+        call("POST", f"/work-orders/{TOID}/collabs", DIS, {"deptCode": "DEVICE", "task": "协助检查冷却水路", "contact": "设备动力部 张工"}),
+        lambda d: d["status"] == "待响应" and d["deptName"] == "设备动力部")
+CBID = cb["id"] if cb else None
+err("P35 非法协作部门被拒", call("POST", f"/work-orders/{TOID}/collabs", DIS, {"deptCode": "BAD", "task": "x"}), 400)
+err("P36 空协作任务被拒", call("POST", f"/work-orders/{TOID}/collabs", DIS, {"deptCode": "SAFETY", "task": "  "}), 400)
+err("P37 不存在工单不能建协作", call("POST", "/work-orders/999999/collabs", DIS, {"deptCode": "SAFETY", "task": "x"}), 400)
+err("P38 操作工不能新建协作", call("POST", f"/work-orders/{TOID}/collabs", OPR, {"deptCode": "DEVICE", "task": "x"}), 403)
+ok("P39 工单协作列表含新建任务", call("GET", f"/work-orders/{TOID}/collabs", ADM), lambda d: any(x["id"] == CBID for x in d))
+ok("P40 工单详情写入 COLLAB 处理记录", call("GET", f"/work-orders/{TOID}", ADM), lambda d: any(l["action"] == "COLLAB" for l in d["logs"]))
+err("P41 非法协作状态被拒", call("PUT", f"/command/collabs/{CBID}/status", DIS, {"status": "乱写"}), 400)
+ok("P42 协作状态 待响应→处理中", call("PUT", f"/command/collabs/{CBID}/status", DIS, {"status": "处理中", "note": "已派 2 人"}),
+   lambda d: d["status"] == "处理中" and d["doneAt"] is None)
+ok("P43 大屏在办工单显示协作待处理数≥1", call("GET", "/command/overview", ADM),
+   lambda d: any(o["id"] == TOID and o["collabPending"] >= 1 for o in d["activeOrders"]))
+ok("P44 协作状态 处理中→已完成并记录完成时间", call("PUT", f"/command/collabs/{CBID}/status", DIS, {"status": "已完成", "note": "水路清理完成"}),
+   lambda d: d["status"] == "已完成" and d["doneAt"])
+err("P45 子租户不能给默认租户工单建协作", call("POST", f"/work-orders/{TOID}/collabs", T2, {"deptCode": "DEVICE", "task": "越权"}), 400)
+ok("P46 子租户看不到默认租户协作任务", call("GET", f"/work-orders/{TOID}/collabs", T2), lambda d: len(d) == 0)
+err("P47 子租户不能修改默认租户协作状态", call("PUT", f"/command/collabs/{CBID}/status", T2, {"status": "已完成"}), 400)
+
+# --- P3 语音上报 ASR ---
+if ASR_WAV.exists():
+    r = upload_file("/ai/asr", ADM, str(ASR_WAV), "asr_test.wav")
+    ok("P48 管理员语音上报转写成功（识别出空压机/排气/温度）", r,
+       lambda d: "空压机" in d.get("text", "") and ("排气" in d.get("text", "") or "温度" in d.get("text", "")))
+    print("   ASR 识别文本:", (r[2] or {}).get("text"))
+    ok("P49 工程师角色也可语音转写", upload_file("/ai/asr", ENG, str(ASR_WAV), "asr_test.wav"), lambda d: "空压机" in d.get("text", ""))
+    err("P50 未登录调用语音上报被拒", upload_file("/ai/asr", None, str(ASR_WAV), "asr_test.wav"))
+    _bad = ROOT_DIR / "README.md"
+    if _bad.exists():
+        err("P51 非法音频被优雅拒绝", upload_file("/ai/asr", ADM, str(_bad), "bad.wav"))
+else:
+    print("   [SKIP] 未找到 .runtime\\asr_test.wav，跳过 ASR 实测（可用 Windows SAPI 生成测试语音）")
+
+# --- P4 图谱「故障原因/维修方案」三元组 ---
+ok("P52 三元组列表含 LLM 抽取结果（≥1 条）", call("GET", "/ai/graph/triples", ADM),
+   lambda d: d["total"] >= 1 and len(d["items"]) == d["total"])
+ok("P53 三元组按故障名筛选（温度异常）", call("GET", "/ai/graph/triples?fault=温度异常", ADM),
+   lambda d: d["total"] >= 1 and all("温度异常" in (x["fault_name"] + (x["cause"] or "") + (x["solution"] or "")) for x in d["items"]))
+ok("P54 子租户三元组隔离为空", call("GET", "/ai/graph/triples", T2), lambda d: d["total"] == 0)
+err("P55 操作工无权触发 LLM 三元组抽取", call("POST", "/ai/graph/extract", OPR), 403)
+ok("P56 问答融合知识图谱（Neo4j 连接或三元组兜底）并返回引用",
+   call("POST", "/ai/ask", ADM, {"question": "空压机排气温度过高有哪些原因？怎么处理？", "forceExtractive": True}),
+   lambda d: len(d.get("citations") or []) >= 1 and any(("三元组" in r) or ("知识图谱检索" in r) for r in (d.get("route") or [])))
+
+# --- P5 多租户边界路径：子租户知识库写入/工单全流程/预警编号 ---
+# 1) 子租户知识库写入 → 索引 → 仅子租户可检索/问答
+t2doc = ok("P57 子租户上传知识文档并自动向量化",
+           call("POST", "/knowledge/docs", T2, {"title": "分区空压机专项手册", "sourceType": "专家经验", "fileName": "fqtest.md",
+                                                 "content": "分区空压机排气压力异常时，应优先检查进气阀开度、压力传感器与油气分离器压差，并按规程复位报警。" * 6}),
+           lambda d: d["indexed"] == 1 and d["chunkCount"] >= 1)
+T2DOCID = t2doc["id"] if t2doc else None
+ok("P58 子租户文档列表仅自己的 1 篇", call("GET", "/knowledge/docs", T2),
+   lambda d: len(d) == 1 and d[0]["title"] == "分区空压机专项手册")
+ok("P59 默认租户文档列表仍为 8 篇（看不到子租户文档）", call("GET", "/knowledge/docs", ADM),
+   lambda d: len(d) == 8 and all(x["title"] != "分区空压机专项手册" for x in d))
+ok("P60 子租户检索命中自己的文档", call("POST", "/knowledge/search", T2, {"query": "分区空压机排气压力异常检查什么", "topK": 5}),
+   lambda d: any(r.get("title") == "分区空压机专项手册" for r in (d.get("results") or [])))
+ok("P61 默认租户检索不返回子租户文档", call("POST", "/knowledge/search", ADM, {"query": "分区空压机排气压力异常检查什么", "topK": 5}),
+   lambda d: all(r.get("title") != "分区空压机专项手册" for r in (d.get("results") or [])))
+_a2 = call("POST", "/ai/ask", T2, {"question": "分区空压机排气压力异常检查什么", "forceExtractive": True})
+check("P62 子租户 AI 问答仅引用子租户文档",
+      _a2[0] == 200 and len((_a2[2] or {}).get("citations") or []) >= 1
+      and all(c.get("docId") == T2DOCID for c in _a2[2]["citations"]),
+      f"code={_a2[0]} cits={[(c.get('docId'), c.get('title')) for c in ((_a2[2] or {}).get('citations') or [])][:5]}")
+_a1 = call("POST", "/ai/ask", ADM, {"question": "分区空压机排气压力异常检查什么", "forceExtractive": True})
+check("P63 默认租户 AI 问答不引用子租户文档",
+      _a1[0] == 200 and all(c.get("docId") != T2DOCID for c in ((_a1[2] or {}).get("citations") or [])), f"code={_a1[0]}")
+err("P64 默认租户跨租户读取子租户文档被拒", call("GET", f"/knowledge/docs/{T2DOCID}", ADM))
+ok("P65 子租户删除自己的文档并清理索引", call("DELETE", f"/knowledge/docs/{T2DOCID}", T2))
+ok("P66 删除后子租户文档列表为空", call("GET", "/knowledge/docs", T2), lambda d: len(d) == 0)
+
+# 2) 子租户工单全流程（上报→派单→接单→完成→归档，日志/设备状态/跨租户隔离）
+t2eng = ok("P67 子租户创建本租户工程师账号",
+           call("POST", "/users", T2, {"username": "t2eng", "password": "123456", "realName": "分区工程师", "roles": ["ENGINEER"], "status": 1}),
+           lambda d: d["id"] and d["roles"] == ["ENGINEER"])
+T2ENGID = t2eng["id"] if t2eng else None
+_code, _msg, _l2e = login_t("t2eng", "123456", T2_CODE)
+check("P68 子租户工程师登录成功并带租户信息", _code == 200 and _l2e and _l2e["user"].get("tenantCode") == T2_CODE, f"code={_code} msg={_msg}")
+T2ENG = _l2e["token"] if _l2e else None
+t2o = ok("P69 子租户上报本租户设备故障（待派单）",
+         call("POST", "/work-orders", T2, {"deviceId": t2dev["id"], "title": "分区工单全流程", "description": "子租户工单全流程自动化测试，请勿处理", "faultType": "机械故障", "urgency": "中"}),
+         lambda d: d["status"] == "待派单" and d["deviceName"] == "分区1号空压机")
+T2OID = t2o["id"] if t2o else None
+ok("P70 子租户派单给本租户工程师", call("POST", f"/work-orders/{T2OID}/assign", T2, {"assigneeId": T2ENGID}), lambda d: d["status"] == "待接单")
+err("P71 默认租户工程师不能接子租户工单", call("POST", f"/work-orders/{T2OID}/accept", ENG))
+ok("P72 子租户工程师接单（设备置维修中）", call("POST", f"/work-orders/{T2OID}/accept", T2ENG), lambda d: d["status"] == "维修中")
+ok("P73 子租户工程师完成维修（待验收）", call("POST", f"/work-orders/{T2OID}/complete", T2ENG, {"repairResult": "更换密封并复测正常", "repairHours": 1.2}),
+   lambda d: d["status"] == "待验收")
+ok("P74 子租户归档工单（设备恢复正常）", call("POST", f"/work-orders/{T2OID}/archive", T2),
+   lambda d: d["status"] == "已归档" and d["device"]["status"] == "正常")
+ok("P75 子租户工单日志完整记录 CREATE→ASSIGN→ACCEPT→COMPLETE→ARCHIVE", call("GET", f"/work-orders/{T2OID}", T2),
+   lambda d: [l["action"] for l in d["logs"]] == ["CREATE", "ASSIGN", "ACCEPT", "COMPLETE", "ARCHIVE"])
+err("P76 默认租户跨租户读取子租户工单被拒", call("GET", f"/work-orders/{T2OID}", ADM))
+
+# 3) 子租户预警编号 T{租户ID}- 前缀与数据隔离
+conn = db(); cur = conn.cursor()
+cur.execute("INSERT INTO device_metric (tenant_id, device_id, metric_key, metric_name, metric_value, unit) VALUES (%s, %s, 'vibration', '振动烈度', 8.0, 'mm/s')",
+            (T2_ID, t2dev["id"]))
+conn.close()
+ev2 = ok("P77 子租户触发预警评估（振动 8.0 > 严重阈值 7.1）", call("POST", "/alerts/evaluate", T2), lambda d: d.get("created", 0) >= 1)
+conn = db(); cur = conn.cursor()
+cur.execute("SELECT alert_no, level, tenant_id FROM alert_record WHERE tenant_id=%s AND device_id=%s", (T2_ID, t2dev["id"]))
+arows = cur.fetchall(); conn.close()
+check("P78 子租户预警编号带 ALT{租户ID}- 前缀且租户落库正确",
+      len(arows) == 1 and arows[0][0].startswith(f"ALT{T2_ID}-") and arows[0][1] == "严重" and arows[0][2] == T2_ID, str(arows))
+al2 = ok("P79 子租户预警列表可见本租户预警", call("GET", "/alerts?keyword=分区1号空压机", T2),
+         lambda d: d["total"] == 1 and d["records"][0]["alertNo"].startswith(f"ALT{T2_ID}-"))
+ok("P80 默认租户预警列表看不到子租户预警", call("GET", "/alerts?keyword=分区1号空压机", ADM), lambda d: d["total"] == 0)
+
+# =====================================================================
 # 清理：恢复工单/日志/备件消耗到测试前状态，恢复库存，删除测试用户与上传文件
 print("\n========== 清理测试数据 ==========")
 conn = db(); cur = conn.cursor()
@@ -885,9 +1115,34 @@ cur.execute("SELECT id FROM work_order WHERE id > %s", (START_MAX_ID,))
 ids = [r[0] for r in cur.fetchall()]
 if ids:
     ph = ",".join(["%s"] * len(ids))
+    cur.execute(f"DELETE FROM work_order_collab WHERE order_id IN ({ph})", ids)
     cur.execute(f"DELETE FROM work_order_log WHERE order_id IN ({ph})", ids)
     cur.execute(f"DELETE FROM work_order_part WHERE order_id IN ({ph})", ids)
     cur.execute(f"DELETE FROM work_order WHERE id IN ({ph})", ids)
+cur.execute("DELETE FROM work_order_collab WHERE tenant_id <> 1")
+# 清理 P 段创建的测试租户及其初始化数据
+_t2 = cur.execute("SELECT id FROM sys_tenant WHERE code=%s", (T2_CODE,))
+_t2_row = cur.fetchone()
+if _t2_row:
+    _t2id = _t2_row[0]
+    cur.execute("DELETE FROM alert_record WHERE tenant_id=%s", (_t2id,))
+    cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE tenant_id=%s)", (_t2id,))
+    cur.execute("DELETE FROM device WHERE tenant_id=%s", (_t2id,))
+    cur.execute("DELETE FROM device_category WHERE tenant_id=%s", (_t2id,))
+    cur.execute("DELETE FROM alert_rule WHERE tenant_id=%s", (_t2id,))
+    cur.execute("DELETE FROM knowledge_chunk WHERE tenant_id=%s", (_t2id,))
+    cur.execute("DELETE FROM knowledge_doc WHERE tenant_id=%s", (_t2id,))
+    cur.execute("DELETE FROM work_order_part WHERE order_id IN (SELECT id FROM work_order WHERE tenant_id=%s)", (_t2id,))
+    cur.execute("DELETE FROM work_order_collab WHERE tenant_id=%s", (_t2id,))
+    cur.execute("DELETE FROM work_order_log WHERE order_id IN (SELECT id FROM work_order WHERE tenant_id=%s)", (_t2id,))
+    cur.execute("DELETE FROM work_order WHERE tenant_id=%s", (_t2id,))
+    cur.execute("DELETE FROM sys_user_role WHERE user_id IN (SELECT id FROM sys_user WHERE tenant_id=%s)", (_t2id,))
+    cur.execute("DELETE FROM sys_user WHERE tenant_id=%s", (_t2id,))
+    cur.execute("DELETE FROM ai_message WHERE conversation_id IN (SELECT id FROM ai_conversation WHERE tenant_id=%s)", (_t2id,))
+    cur.execute("DELETE FROM ai_conversation WHERE tenant_id=%s", (_t2id,))
+    cur.execute("DELETE FROM sys_tenant WHERE id=%s", (_t2id,))
+cur.execute("DELETE FROM ai_message WHERE conversation_id IN (SELECT id FROM ai_conversation WHERE tenant_id <> 1)")
+cur.execute("DELETE FROM ai_conversation WHERE tenant_id <> 1")
 cur.execute("UPDATE spare_part SET stock=%s WHERE id=1", (STOCK0,))
 cur.execute("DELETE FROM ai_message WHERE conversation_id > 1")
 cur.execute("DELETE FROM ai_conversation WHERE id > 1")
@@ -898,7 +1153,8 @@ cur.execute("SELECT status, COUNT(*) FROM device GROUP BY status"); print("   �
 cur.execute("SELECT COUNT(*) FROM work_order"); print("   工单总数:", cur.fetchone()[0], "(起始", START_MAX_ID, ")")
 cur.execute("SELECT stock FROM spare_part WHERE id=1"); print("   SP-001 库存:", cur.fetchone()[0])
 conn.close()
-_redis_del("dashboard:summary:v1")   # 清理走的是 SQL 直删，不会触发后端缓存失效；这里直接删掉看板缓存键，避免下一轮测试读到 30s 内的旧汇总
+_redis_del("dashboard:summary:v1:t1")   # 清理走的是 SQL 直删，不会触发后端缓存失效；这里直接删掉默认租户的看板缓存键，避免下一轮测试读到 30s 内的旧汇总
+_redis_del("dashboard:summary:v1")
 if up:
     import os
     p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend", "uploads", up["fileName"])

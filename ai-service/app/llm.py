@@ -59,9 +59,12 @@ class LLMClient:
             from langchain_core.output_parsers import StrOutputParser
             from langchain_core.prompts import ChatPromptTemplate
 
-            prompt = ChatPromptTemplate.from_messages([("system", system_prompt), ("human", "{user_input}")])
-            chain = prompt | self.llm | StrOutputParser()
-            text = (chain.invoke({"user_input": user_input}) or "").strip()
+            # 直接用消息对象调用：自定义 system_prompt 里可能含 JSON 花括号（如 {"fault": ...}），
+            # 若走 ChatPromptTemplate 会被误当作模板变量而报错。
+            from langchain_core.messages import HumanMessage, SystemMessage
+
+            chain = self.llm | StrOutputParser()
+            text = (chain.invoke([SystemMessage(content=system_prompt), HumanMessage(content=user_input)]) or "").strip()
             return text or None
         except Exception as e:
             logger.warning("LLM 自定义提示调用失败：%s", e)

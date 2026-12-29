@@ -69,7 +69,7 @@ if (-not $Python) {
 # ---- 自动探测 MySQL 目录 ----
 $MysqlHome = $null
 $mysqlDirs = @()
-if (Test-Path $Tools) { $mysqlDirs = Get-ChildItem $Tools -Directory -Filter 'mysql-*' | Sort-Object Name -Descending | ForEach-Object { $_.FullName } }
+if (Test-Path $Tools) { $mysqlDirs = @(Get-ChildItem $Tools -Directory -Filter 'mysql-*' | Sort-Object Name -Descending | ForEach-Object { $_.FullName }) }
 $mysqlDirs += 'C:\Program Files\MySQL\MySQL Server 8.0'
 $mysqlDirs += 'C:\Program Files\MySQL\MySQL Server 8.4'
 foreach ($d in $mysqlDirs) { if ($d -and (Test-Path (Join-Path $d 'bin\mysqld.exe'))) { $MysqlHome = $d; break } }
@@ -86,7 +86,19 @@ if (Test-Path $redisLocal) { $RedisExe = $redisLocal } else { $RedisExe = (Get-C
 # ---- 为中文路径生成纯 ASCII 目录联接（供 MySQL basedir / datadir 使用） ----
 function Get-AsciiJunction([string]$LinkName, [string]$TargetPath) {
     $asciiBase = Join-Path $env:LOCALAPPDATA ('Temp\aiops-mysql-junction-' + $LinkName)
-    if (-not (Test-Path $asciiBase)) {
+    $needCreate = $true
+    if (Test-Path $asciiBase) {
+        $item = Get-Item $asciiBase -Force
+        $cur = if ($item.Target) { @($item.Target)[0] } else { $null }
+        if ($cur -and ([IO.Path]::GetFullPath($cur).TrimEnd('\') -ieq [IO.Path]::GetFullPath($TargetPath).TrimEnd('\'))) {
+            $needCreate = $false
+        } else {
+            # 旧联接指向了其他目录（例如旧的空数据目录）：只删除联接本身，不删除目标目录内容
+            cmd /c rmdir "$asciiBase" | Out-Null
+            if (Test-Path $asciiBase) { throw "无法更新目录联接（目标被占用？）：$asciiBase" }
+        }
+    }
+    if ($needCreate) {
         New-Item -ItemType Junction -Path $asciiBase -Target $TargetPath | Out-Null
     }
     return ($asciiBase.Replace('\', '/'))
@@ -99,6 +111,11 @@ if (Test-Port 3307) {
     Write-Host '[ERROR] 未找到 MySQL 服务端，请将便携 MySQL 解压到 .runtime\tools\mysql-* 或安装 MySQL 8.0' -ForegroundColor Red
 } else {
     $dataDir = Join-Path $Root '.runtime\mysql\data'
+    # 兼容旧版脚本把数据目录放在 %LOCALAPPDATA%\Temp\aiops-mysql\data 的情况：优先使用已存在 ai_ops 库的数据目录
+    $legacyData = Join-Path $env:LOCALAPPDATA 'Temp\aiops-mysql\data'
+    if (-not (Test-Path (Join-Path $dataDir 'ai_ops')) -and (Test-Path (Join-Path $legacyData 'ai_ops'))) {
+        $dataDir = $legacyData
+    }
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
     $asciiHome = Get-AsciiJunction 'home' $MysqlHome
     $asciiData = Get-AsciiJunction 'data' $dataDir
@@ -117,11 +134,13 @@ if (Test-Port 3307) {
     ) -join "`r`n"
     [System.IO.File]::WriteAllText($iniPath, $ini + "`r`n", [System.Text.Encoding]::ASCII)
     $iniArg = '--defaults-file=' + $iniPath.Replace('\', '/')
+    # 注意：项目路径含中文时，必须通过 ASCII 目录联接下的 mysqld.exe 启动，否则 mysqld 解析 basedir 失败
+    $mysqldExe = Join-Path $asciiHome 'bin\mysqld.exe'
     if (-not (Test-Path (Join-Path $dataDir 'mysql'))) {
         Write-Host '首次运行：初始化 MySQL 数据目录…'
-        & (Join-Path $MysqlHome 'bin\mysqld.exe') $iniArg '--initialize-insecure' | Out-Null
+        & $mysqldExe $iniArg '--initialize-insecure' | Out-Null
     }
-    Start-Process -FilePath (Join-Path $MysqlHome 'bin\mysqld.exe') -ArgumentList $iniArg -WindowStyle Hidden | Out-Null
+    Start-Process -FilePath $mysqldExe -ArgumentList $iniArg -WindowStyle Hidden | Out-Null
     for ($i = 0; $i -lt 30; $i++) { if (Test-Port 3307) { break }; Start-Sleep -Seconds 1 }
     if (Test-Port 3307) { Write-Host 'MySQL 已启动' } else { Write-Host "[ERROR] MySQL 启动失败，见 $tmpDir\mysqld.err" -ForegroundColor Red }
 }

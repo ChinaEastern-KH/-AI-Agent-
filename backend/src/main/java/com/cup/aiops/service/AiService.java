@@ -3,6 +3,7 @@ package com.cup.aiops.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.cup.aiops.common.AuthContext;
 import com.cup.aiops.common.BusinessException;
+import com.cup.aiops.common.TenantContext;
 import com.cup.aiops.dto.AiAskRequest;
 import com.cup.aiops.entity.AiConversation;
 import com.cup.aiops.entity.AiMessage;
@@ -43,7 +44,7 @@ public class AiService {
         Long uid = AuthContext.userId();
         String question = req.getQuestion().trim();
         int topK = req.getTopK() == null ? 5 : req.getTopK();
-        String cacheKey = "ai:ask:" + DigestUtils.md5DigestAsHex((question + "|" + req.getDeviceId()).getBytes(StandardCharsets.UTF_8));
+        String cacheKey = askCacheKey(question, req.getDeviceId());
 
         Map<String, Object> aiResp = null;
         boolean cached = false;
@@ -148,7 +149,7 @@ public class AiService {
     public void askStream(AiAskRequest req, Long uid, boolean isAdmin, java.io.OutputStream out) {
         String question = req.getQuestion().trim();
         int topK = req.getTopK() == null ? 5 : req.getTopK();
-        String cacheKey = "ai:ask:" + DigestUtils.md5DigestAsHex((question + "|" + req.getDeviceId()).getBytes(StandardCharsets.UTF_8));
+        String cacheKey = askCacheKey(question, req.getDeviceId());
         long start = System.currentTimeMillis();
 
         // 提前校验会话归属，避免流结束后才因越权失败
@@ -359,6 +360,27 @@ public class AiService {
             result.put("message", "AI 服务未启动，工单业务不受影响");
         }
         return result;
+    }
+
+    private String askCacheKey(String question, Long deviceId) {
+        // 多租户：缓存键带租户前缀，避免不同租户相同问题互相命中
+        return "ai:ask:t" + TenantContext.get() + ":" + DigestUtils.md5DigestAsHex((question + "|" + deviceId).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 语音上报：把音频转发给 AI 服务转写为文字 */
+    public Map<String, Object> transcribe(org.springframework.web.multipart.MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw new BusinessException("请上传语音文件");
+        }
+        return aiGateway.transcribe(file);
+    }
+
+    public Map<String, Object> graphExtract() {
+        return aiGateway.graphExtract();
+    }
+
+    public Map<String, Object> graphTriples(String fault) {
+        return aiGateway.graphTriples(fault);
     }
 
     public Map<String, Object> graphStats() {

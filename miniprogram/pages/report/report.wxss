@@ -5,3 +5,6 @@
 .upload-box { width: 180rpx; height: 180rpx; border-radius: 16rpx; background: #faf7f2; border: 2rpx dashed #d6c6b0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .upload-plus { font-size: 60rpx; color: #b3a89c; }
 .upload-img { width: 180rpx; height: 180rpx; }
+.voice-row { display: flex; align-items: center; gap: 16rpx; margin-bottom: 14rpx; flex-wrap: wrap; }
+.voice-btn { padding: 12rpx 26rpx; border-radius: 999rpx; background: #fdf1e2; border: 2rpx solid #e0b97c; color: #8c1d25; font-size: 26rpx; font-weight: 600; }
+.voice-recording { background: #c0392b; border-color: #c0392b; color: #fff; }

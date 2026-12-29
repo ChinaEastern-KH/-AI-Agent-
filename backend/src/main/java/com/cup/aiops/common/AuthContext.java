@@ -4,7 +4,8 @@ import java.util.List;
 
 public class AuthContext {
 
-    public record LoginUser(Long userId, String username, String realName, List<String> roles) {
+    public record LoginUser(Long userId, String username, String realName, List<String> roles,
+                            Long tenantId, String tenantCode, String tenantName) {
         public boolean hasRole(String role) {
             return roles != null && roles.contains(role);
         }

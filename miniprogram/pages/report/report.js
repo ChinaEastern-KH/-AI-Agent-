@@ -1,4 +1,4 @@
-const { get, post, uploadImage } = require('../../utils/request')
+const { get, post, uploadImage, uploadAudio } = require('../../utils/request')
 
 const FAULT_TYPES = ['机械故障', '电气故障', '液压故障', '润滑故障', '过热故障', '异响/振动', '泄漏', '控制系统故障', '其他']
 
@@ -17,10 +17,57 @@ Page({
     localImage: '',
     uploading: false,
     submitting: false,
-    deviceFromScan: false
+    deviceFromScan: false,
+    recording: false,
+    transcribing: false,
+    recSeconds: 0
   },
 
-  async onLoad(options) {
+  onLoad(options) {
+    // 语音输入：初始化录音管理器（mp3 / 16k 单声道，最长 60 秒）
+    this._rec = wx.getRecorderManager()
+    this._rec.onStart(() => {
+      this.setData({ recording: true, recSeconds: 0 })
+      this._recTimer = setInterval(() => {
+        const s = (this.data.recSeconds || 0) + 1
+        this.setData({ recSeconds: s })
+        if (s >= 60) this.stopVoice()
+      }, 1000)
+    })
+    this._rec.onStop(async (res) => {
+      if (this._recTimer) { clearInterval(this._recTimer); this._recTimer = null }
+      this.setData({ recording: false })
+      if (!res || !res.tempFilePath) return
+      if (res.duration && res.duration < 800) { wx.showToast({ title: '录音时间太短', icon: 'none' }); return }
+      this.setData({ transcribing: true })
+      try {
+        const data = await uploadAudio(res.tempFilePath)
+        const text = (data.text || '').trim()
+        if (text) {
+          const desc = this.data.description.trim()
+          this.setData({ description: desc ? `${desc} ${text}` : text })
+          wx.showToast({ title: '语音识别完成', icon: 'success' })
+        } else {
+          wx.showToast({ title: '未识别到语音内容', icon: 'none' })
+        }
+      } catch (e) { /* 已提示 */ } finally {
+        this.setData({ transcribing: false })
+      }
+    })
+    this._rec.onError((e) => {
+      if (this._recTimer) { clearInterval(this._recTimer); this._recTimer = null }
+      this.setData({ recording: false })
+      wx.showToast({ title: '录音失败：' + ((e && e.errMsg) || '请检查麦克风权限'), icon: 'none' })
+    })
+    this.loadDevices(options)
+  },
+
+  onUnload() {
+    if (this._recTimer) clearInterval(this._recTimer)
+    if (this.data.recording && this._rec) { try { this._rec.stop() } catch (e) { /* ignore */ } }
+  },
+
+  async loadDevices(options = {}) {
     try {
       // 停用 / 报废设备不允许报修（后端同样校验）
       const list = (await get('/devices/all')).filter((d) => d.status === '正常' || d.status === '维修中')
@@ -31,6 +78,23 @@ Page({
         if (idx >= 0) this.setData({ deviceIndex: idx, deviceFromScan: true })
       }
     } catch (e) { /* ignore */ }
+  },
+
+  toggleVoice() {
+    if (this.data.transcribing) { wx.showToast({ title: '正在识别中，请稍候', icon: 'none' }); return }
+    if (this.data.recording) { this.stopVoice(); return }
+    wx.authorize({
+      scope: 'scope.record',
+      success: () => {
+        this._rec.start({ duration: 60000, format: 'mp3', sampleRate: 16000, numberOfChannels: 1, encodeBitRate: 48000 })
+      },
+      fail: () => wx.showToast({ title: '需要麦克风权限才能语音上报', icon: 'none' })
+    })
+  },
+
+  stopVoice() {
+    if (this._recTimer) { clearInterval(this._recTimer); this._recTimer = null }
+    try { this._rec.stop() } catch (e) { this.setData({ recording: false }) }
   },
 
   onInput(e) {

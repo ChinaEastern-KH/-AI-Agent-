@@ -57,5 +57,18 @@ class Settings(BaseSettings):
     chunk_overlap: int = 80
     default_top_k: int = 5
 
+    # 多租户：后端通过 X-Tenant-Id 请求头传入当前租户；直接调用（脚本/测试）默认租户 1
+    default_tenant_id: int = 1
+
+    # 语音上报（ASR，faster-whisper 本地 CPU 推理）
+    asr_enabled: bool = True
+    asr_model: str = "base"  # tiny / base / small，模型缓存在 asr_model_dir
+    asr_model_dir: str = str(BASE_DIR / "models" / "whisper")
+    asr_language: str = "zh"
+
+    # 嵌入空间 LoRA 低秩适配器（由 finetune/train_lora_embedding.py 训练产出，默认关闭）
+    embedding_lora_enabled: bool = False
+    embedding_lora_path: str = str(BASE_DIR / "models" / "lora_adapter.npz")
+
 
 settings = Settings()

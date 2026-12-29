@@ -133,3 +133,25 @@ export async function askAiStream(data, handlers = {}) {
 export const getGraphStats = () => request.get('/ai/graph/stats')
 export const queryGraph = (data) => request.post('/ai/graph/query', data)
 export const rebuildGraph = () => request.post('/ai/graph/rebuild')
+// LLM 自动抽取「故障原因 / 维修方案」三元组 + 查看
+export const extractGraphTriples = () => request.post('/ai/graph/extract', {}, { timeout: 300000 })
+export const getGraphTriples = (fault) => request.get('/ai/graph/triples', { params: fault ? { fault } : {} })
+
+// ---- 语音上报（ASR） ----
+export const transcribeAudio = (blob, filename = 'voice.webm') => {
+  const fd = new FormData()
+  fd.append('file', blob, filename)
+  return request.post('/ai/asr', fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 180000 })
+}
+
+// ---- 应急指挥大屏与跨部门调度 ----
+export const getCommandOverview = () => request.get('/command/overview')
+export const getCollabDepts = () => request.get('/command/depts')
+export const getOrderCollabs = (orderId) => request.get(`/work-orders/${orderId}/collabs`)
+export const createCollab = (orderId, data) => request.post(`/work-orders/${orderId}/collabs`, data)
+export const updateCollabStatus = (id, data) => request.put(`/command/collabs/${id}/status`, data)
+
+// ---- 多租户 ----
+export const getTenants = () => request.get('/tenants')
+export const createTenant = (data) => request.post('/tenants', data)
+export const updateTenantStatus = (id, status) => request.put(`/tenants/${id}/status`, { status })

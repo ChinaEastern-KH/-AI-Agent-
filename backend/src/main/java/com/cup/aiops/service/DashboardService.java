@@ -47,6 +47,11 @@ public class DashboardService {
     private static final List<String> ALL_STATUS = List.of("待派单", "待接单", "维修中", "待验收", "已归档", "已取消");
     private static final List<String> ACTIVE_STATUS = List.of("待派单", "待接单", "维修中", "待验收");
 
+    /** 多租户：每个租户一个看板缓存键 */
+    private String cacheKey() {
+        return CACHE_KEY + ":t" + com.cup.aiops.common.TenantContext.get();
+    }
+
     private final DeviceMapper deviceMapper;
     private final DeviceCategoryMapper categoryMapper;
     private final WorkOrderMapper workOrderMapper;
@@ -59,7 +64,7 @@ public class DashboardService {
     @SuppressWarnings("unchecked")
     public Map<String, Object> summary() {
         try {
-            String cached = redisTemplate.opsForValue().get(CACHE_KEY);
+            String cached = redisTemplate.opsForValue().get(cacheKey());
             if (cached != null) {
                 return objectMapper.readValue(cached, new TypeReference<Map<String, Object>>() {});
             }
@@ -68,7 +73,7 @@ public class DashboardService {
         }
         Map<String, Object> data = compute();
         try {
-            redisTemplate.opsForValue().set(CACHE_KEY, objectMapper.writeValueAsString(data), Duration.ofSeconds(30));
+            redisTemplate.opsForValue().set(cacheKey(), objectMapper.writeValueAsString(data), Duration.ofSeconds(30));
         } catch (Exception e) {
             log.warn("写入看板缓存失败：{}", e.getMessage());
         }
@@ -78,7 +83,7 @@ public class DashboardService {
     /** 工单 / 设备 / 备件发生变更后由各 Service 调用，保证看板下一次读取为最新数据 */
     public void evictCache() {
         try {
-            redisTemplate.delete(CACHE_KEY);
+            redisTemplate.delete(cacheKey());
         } catch (Exception e) {
             log.warn("清除看板缓存失败：{}", e.getMessage());
         }

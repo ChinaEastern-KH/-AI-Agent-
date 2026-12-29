@@ -31,6 +31,9 @@ public class JwtUtil {
                 .claim("username", user.username())
                 .claim("realName", user.realName())
                 .claim("roles", String.join(",", user.roles()))
+                .claim("tenantId", user.tenantId() == null ? TenantContext.DEFAULT_TENANT_ID : user.tenantId())
+                .claim("tenantCode", user.tenantCode() == null ? "default" : user.tenantCode())
+                .claim("tenantName", user.tenantName())
                 .issuedAt(now)
                 .expiration(new Date(now.getTime() + expireMillis))
                 .signWith(key)
@@ -44,6 +47,10 @@ public class JwtUtil {
         String realName = claims.get("realName", String.class);
         String rolesStr = claims.get("roles", String.class);
         List<String> roles = rolesStr == null || rolesStr.isBlank() ? List.of() : Arrays.asList(rolesStr.split(","));
-        return new AuthContext.LoginUser(userId, username, realName, roles);
+        Long tenantId = claims.get("tenantId", Number.class) == null
+                ? TenantContext.DEFAULT_TENANT_ID : claims.get("tenantId", Number.class).longValue();
+        String tenantCode = claims.get("tenantCode", String.class);
+        String tenantName = claims.get("tenantName", String.class);
+        return new AuthContext.LoginUser(userId, username, realName, roles, tenantId, tenantCode, tenantName);
     }
 }

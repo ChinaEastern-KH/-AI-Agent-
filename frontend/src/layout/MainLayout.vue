@@ -27,6 +27,7 @@
       <el-header class="header">
         <div class="header-title">{{ route.meta.title || '工作台' }}</div>
         <div class="header-right">
+          <span class="tenant-pill" v-if="store.user?.tenantName">租户：{{ store.user.tenantName }}</span>
           <span class="ai-pill" :class="{ off: !aiOnline }">
             <i class="dot"></i>{{ aiOnline ? 'AI 服务在线' : 'AI 服务离线（工单正常）' }}
           </span>
@@ -66,6 +67,7 @@ let timer = null
 
 const allMenus = [
   { path: '/dashboard', title: '运维总览', icon: 'Odometer' },
+  { path: '/command', title: '应急指挥大屏', icon: 'DataBoard', roles: ['ADMIN', 'DISPATCHER'] },
   { path: '/devices', title: '设备台账', icon: 'Monitor' },
   { path: '/work-orders', title: '工单管理', icon: 'Tickets' },
   { path: '/alerts', title: '预警中心', icon: 'Bell' },
@@ -73,10 +75,12 @@ const allMenus = [
   { path: '/ai', title: 'AI 智能诊断', icon: 'ChatDotRound' },
   { path: '/knowledge', title: '知识库管理', icon: 'Collection' },
   { path: '/spare-parts', title: '备件管理', icon: 'Box' },
-  { path: '/users', title: '用户管理', icon: 'User', roles: ['ADMIN'] }
+  { path: '/users', title: '用户管理', icon: 'User', roles: ['ADMIN'] },
+  { path: '/tenants', title: '租户管理', icon: 'OfficeBuilding', roles: ['ADMIN'], platformOnly: true }
 ]
 
-const menus = computed(() => allMenus.filter((m) => !m.roles || store.hasRole(...m.roles)))
+const menus = computed(() => allMenus.filter((m) => (!m.roles || store.hasRole(...m.roles))
+  && (!m.platformOnly || store.user?.tenantCode === 'default')))
 
 const activeMenu = computed(() => {
   if (route.path.startsWith('/work-orders')) return '/work-orders'
@@ -142,6 +146,7 @@ onBeforeUnmount(() => {
 .ai-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #4f9d63; display: inline-block; }
 .ai-pill.off { color: #a33a2f; background: #fbeeea; }
 .ai-pill.off .dot { background: #c4553f; }
+.tenant-pill { font-size: 12px; color: #6b4b1e; background: #f7eedd; border: 1px solid #ead7b6; padding: 4px 10px; border-radius: 999px; }
 .user-chip { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: #3b312a; font-size: 14px; }
 .avatar { width: 30px; height: 30px; border-radius: 50%; background: #8c1d25; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; }
 .main { background: #f6f1e8; padding: 20px 22px; overflow-y: auto; }

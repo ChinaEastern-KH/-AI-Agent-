@@ -72,17 +72,22 @@ class LocalVectorStore:
     def count(self) -> int:
         return len(self.items)
 
-    def search(self, vector: np.ndarray, top_k: int = 5) -> List[Dict[str, Any]]:
+    def search(self, vector: np.ndarray, top_k: int = 5, tenant_id: int = None) -> List[Dict[str, Any]]:
         if not self.items:
             return []
         q = np.asarray(vector, dtype=np.float32).reshape(-1)
         scores = self.matrix @ q
-        order = np.argsort(-scores)[:top_k]
+        order = np.argsort(-scores)
         results = []
         for idx in order:
-            item = {k: v for k, v in self.items[idx].items() if k != "vector"}
+            item_src = self.items[idx]
+            if tenant_id is not None and int(item_src.get("tenant_id", 1)) != int(tenant_id):
+                continue
+            item = {k: v for k, v in item_src.items() if k != "vector"}
             item["score"] = float(scores[idx])
             results.append(item)
+            if len(results) >= top_k:
+                break
         return results
 
 
@@ -159,6 +164,7 @@ class MilvusVectorStore:
                 "title": it["title"],
                 "source_type": it["source_type"],
                 "content": it["content"],
+                "tenant_id": int(it.get("tenant_id", 1)),
             })
         self.client.upsert(collection_name=self.collection, data=rows)
 
@@ -178,13 +184,16 @@ class MilvusVectorStore:
         except Exception:
             return 0
 
-    def search(self, vector: np.ndarray, top_k: int = 5) -> List[Dict[str, Any]]:
-        hits = self.client.search(
+    def search(self, vector: np.ndarray, top_k: int = 5, tenant_id: int = None) -> List[Dict[str, Any]]:
+        kwargs = dict(
             collection_name=self.collection,
             data=[list(map(float, vector))],
             limit=top_k,
-            output_fields=["doc_id", "chunk_index", "title", "source_type", "content"],
+            output_fields=["doc_id", "chunk_index", "title", "source_type", "content", "tenant_id"],
         )
+        if tenant_id is not None:
+            kwargs["filter"] = f"tenant_id == {int(tenant_id)}"
+        hits = self.client.search(**kwargs)
         results = []
         for hit in hits[0] if hits else []:
             entity = hit.get("entity", {})
@@ -195,6 +204,7 @@ class MilvusVectorStore:
                 "title": entity.get("title"),
                 "source_type": entity.get("source_type"),
                 "content": entity.get("content"),
+                "tenant_id": entity.get("tenant_id", 1),
                 "score": float(hit.get("distance", 0.0)),
             })
         return results

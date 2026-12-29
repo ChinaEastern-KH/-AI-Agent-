@@ -11,6 +11,15 @@ from .config import settings
 logger = logging.getLogger("aiops.embeddings")
 
 
+def _apply_lora_query(vecs: np.ndarray, dim: int) -> np.ndarray:
+    from .lora import get_query_adapter
+
+    adapter = get_query_adapter(dim)
+    if adapter is None:
+        return vecs
+    return adapter.apply(vecs)
+
+
 class HashingEmbedder:
     """无外部模型依赖的回退向量器：字符 1/2/3-gram 哈希到固定维度，L2 归一化"""
 
@@ -31,6 +40,9 @@ class HashingEmbedder:
             if norm > 0:
                 out[i] /= norm
         return out
+
+    def encode_query(self, texts: List[str]) -> np.ndarray:
+        return _apply_lora_query(self.encode(texts), self.dim)
 
 
 class SentenceTransformerEmbedder:
@@ -53,6 +65,9 @@ class SentenceTransformerEmbedder:
             show_progress_bar=False,
         )
         return np.asarray(vecs, dtype=np.float32)
+
+    def encode_query(self, texts: List[str]) -> np.ndarray:
+        return _apply_lora_query(self.encode(texts), self.dim)
 
 
 _embedder = None

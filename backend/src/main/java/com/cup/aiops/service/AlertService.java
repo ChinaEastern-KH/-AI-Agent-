@@ -5,15 +5,18 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.cup.aiops.common.AuthContext;
 import com.cup.aiops.common.BusinessException;
 import com.cup.aiops.common.PageResult;
+import com.cup.aiops.common.TenantContext;
 import com.cup.aiops.entity.AlertRecord;
 import com.cup.aiops.entity.AlertRule;
 import com.cup.aiops.entity.Device;
 import com.cup.aiops.entity.DeviceMetric;
+import com.cup.aiops.entity.SysTenant;
 import com.cup.aiops.entity.WorkOrder;
 import com.cup.aiops.mapper.AlertRecordMapper;
 import com.cup.aiops.mapper.AlertRuleMapper;
 import com.cup.aiops.mapper.DeviceMapper;
 import com.cup.aiops.mapper.DeviceMetricMapper;
+import com.cup.aiops.mapper.SysTenantMapper;
 import com.cup.aiops.mapper.WorkOrderMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -61,6 +64,7 @@ public class AlertService {
     private final DeviceMetricMapper metricMapper;
     private final WorkOrderMapper workOrderMapper;
     private final DashboardService dashboardService;
+    private final SysTenantMapper tenantMapper;
 
     private record Trigger(String level, BigDecimal threshold, BigDecimal value, String metricName, String message,
                            LocalDateTime evidenceAt) {}
@@ -68,8 +72,8 @@ public class AlertService {
     @EventListener(ApplicationReadyEvent.class)
     public void evaluateOnStartup() {
         try {
-            Map<String, Object> r = evaluate();
-            log.info("启动时规则预警评估完成：{}", r);
+            Map<String, Object> r = evaluateAllTenants();
+            log.info("启动时规则预警评估完成（全部租户）：{}", r);
         } catch (Exception e) {
             log.warn("启动时规则预警评估失败：{}", e.getMessage());
         }
@@ -78,13 +82,41 @@ public class AlertService {
     @Scheduled(fixedDelay = 60000, initialDelay = 30000)
     public void scheduledEvaluate() {
         try {
-            Map<String, Object> r = evaluate();
+            Map<String, Object> r = evaluateAllTenants();
             if (((Number) r.getOrDefault("created", 0)).intValue() > 0 || ((Number) r.getOrDefault("escalated", 0)).intValue() > 0) {
-                log.info("定时规则预警评估：新建 {} 条，升级 {} 条", r.get("created"), r.get("escalated"));
+                log.info("定时规则预警评估（全部租户）：新建 {} 条，升级 {} 条", r.get("created"), r.get("escalated"));
             }
         } catch (Exception e) {
             log.warn("定时规则预警评估失败：{}", e.getMessage());
         }
+    }
+
+    /** 多租户：定时/启动评估逐租户切换 TenantContext 执行，汇总新建/升级数量 */
+    private Map<String, Object> evaluateAllTenants() {
+        List<SysTenant> tenants = tenantMapper.selectList(new LambdaQueryWrapper<SysTenant>()
+                .eq(SysTenant::getStatus, 1).orderByAsc(SysTenant::getId));
+        if (tenants.isEmpty()) {
+            tenants = List.of();
+        }
+        int created = 0, escalated = 0, tenantsDone = 0;
+        for (SysTenant t : tenants) {
+            TenantContext.set(t.getId());
+            try {
+                Map<String, Object> r = evaluate();
+                created += ((Number) r.getOrDefault("created", 0)).intValue();
+                escalated += ((Number) r.getOrDefault("escalated", 0)).intValue();
+                tenantsDone++;
+            } catch (Exception e) {
+                log.warn("租户 [{}] 规则预警评估失败：{}", t.getCode(), e.getMessage());
+            } finally {
+                TenantContext.clear();
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("tenants", tenantsDone);
+        out.put("created", created);
+        out.put("escalated", escalated);
+        return out;
     }
 
     @Transactional
@@ -305,7 +337,10 @@ public class AlertService {
     }
 
     private String nextAlertNo(LocalDateTime now) {
-        String prefix = "AL" + now.format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+        long tid = TenantContext.get();
+        // 默认租户沿用 AL+日期+序号；其他租户加 T{id}- 前缀，保证 alert_no 全局唯一
+        String prefix = "AL" + (tid == TenantContext.DEFAULT_TENANT_ID ? "" : "T" + tid + "-")
+                + now.format(DateTimeFormatter.ofPattern("yyyyMMdd"));
         Long cnt = recordMapper.selectCount(new LambdaQueryWrapper<AlertRecord>().likeRight(AlertRecord::getAlertNo, prefix));
         int seq = cnt.intValue() + 1;
         String candidate;

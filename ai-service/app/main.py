@@ -11,6 +11,9 @@
   GET  /ai/graph/stats         Neo4j 知识图谱统计
   POST /ai/graph/query         图谱检索（实体关联事实 / 关联文档 / 故障 / 备件）
   POST /ai/graph/rebuild       从 MySQL 重建知识图谱
+  POST /ai/graph/extract       调用 LLM 从知识切片抽取「故障原因/维修方案」三元组
+  GET  /ai/graph/triples       查看已抽取的原因/维修方案三元组
+  POST /ai/asr                 语音转文字（faster-whisper，本地 CPU）
 """
 import json
 import logging
@@ -18,7 +21,7 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -26,12 +29,16 @@ from pydantic import BaseModel
 from .agents.generator import ReflectionGenerationAgent, _build_citations, _postprocess_llm_text
 from .agents.query_rewrite import QueryRewriteAgent
 from .agents.retriever import HybridRetrievalAgent
+from .asr import asr_status, transcribe_bytes
 from .config import settings
 from .db import fetch_device, fetch_docs
 from .embeddings import get_embedder
 from .graph import get_graph
 from .kb import delete_document, index_document, reindex_all, search_chunks
 from .llm import get_llm
+from .lora import lora_status
+from .tenant import TenantMiddleware, current_tenant
+from .triples import extract_triples, list_triples
 from .vector_store import get_vector_store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
@@ -95,6 +102,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# 多租户：从 X-Tenant-Id 请求头解析租户，写入 ContextVar，整条请求链路（含 SSE）生效
+app.add_middleware(TenantMiddleware)
 
 
 class AskRequest(BaseModel):
@@ -135,9 +144,29 @@ def health():
             "chunks": store.count(),
             "llm": get_llm().mode,
             "graph": get_graph().brief(),
+            "asr": asr_status(),
+            "lora": lora_status(embedder.dim),
+            "tenantId": current_tenant(),
         }
     except Exception as e:
         return {"status": "degraded", "error": str(e)}
+
+
+@app.post("/ai/asr")
+async def asr(file: UploadFile = File(...), prompt: str = Form(""), language: str = Form("")):
+    """语音转文字：接收 wav/mp3/m4a/webm 等音频，本地 faster-whisper 转写为简体中文。"""
+    try:
+        data = await file.read()
+        result = transcribe_bytes(data, file.filename or "voice.wav", prompt=prompt or "", language=language or None)
+        result["filename"] = file.filename
+        return result
+    except ValueError as e:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        from fastapi import HTTPException
+        logger.exception("语音转写失败：%s", e)
+        raise HTTPException(status_code=503, detail=f"语音转写服务暂不可用：{e}")
 
 
 @app.post("/ai/kb/ingest")
@@ -338,6 +367,17 @@ def graph_rebuild():
     return get_graph().rebuild()
 
 
+@app.post("/ai/graph/extract")
+def graph_extract(max_workers: int = 4):
+    """调用 LLM 从当前租户知识切片中抽取「故障原因 / 维修方案」三元组并入库 knowledge_triple。"""
+    return extract_triples(max_workers=max_workers)
+
+
+@app.get("/ai/graph/triples")
+def graph_triples(fault: Optional[str] = None):
+    return list_triples(fault=fault)
+
+
 @app.get("/ai/stats")
 def stats() -> Dict[str, Any]:
     try:
@@ -352,6 +392,9 @@ def stats() -> Dict[str, Any]:
             "llm": get_llm().mode,
             "topK": settings.default_top_k,
             "graph": get_graph().brief(),
+            "asr": asr_status(),
+            "lora": lora_status(embedder.dim),
+            "tenantId": current_tenant(),
         }
     except Exception as e:
         return {"error": str(e)}

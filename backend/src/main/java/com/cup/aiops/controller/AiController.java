@@ -82,4 +82,23 @@ public class AiController {
     public Result<Map<String, Object>> graphRebuild() {
         return Result.ok(aiService.graphRebuild());
     }
+
+    /** 语音上报：音频转文字（multipart 字段 file，返回 text / audioSeconds / durationMs / engine） */
+    @PostMapping(value = "/asr", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Result<Map<String, Object>> asr(@RequestParam("file") org.springframework.web.multipart.MultipartFile file) {
+        return Result.ok(aiService.transcribe(file));
+    }
+
+    /** 调用 LLM 从当前租户知识切片抽取「故障原因/维修方案」三元组（写入 knowledge_triple，随后可重建图谱） */
+    @PostMapping("/graph/extract")
+    @RequireRole({"ADMIN", "DISPATCHER"})
+    public Result<Map<String, Object>> graphExtract() {
+        return Result.ok(aiService.graphExtract());
+    }
+
+    /** 查看已抽取的故障原因/维修方案三元组 */
+    @GetMapping("/graph/triples")
+    public Result<Map<String, Object>> graphTriples(@RequestParam(required = false) String fault) {
+        return Result.ok(aiService.graphTriples(fault));
+    }
 }

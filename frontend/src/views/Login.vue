@@ -15,6 +15,9 @@
         <h2>欢迎登录</h2>
         <p class="hint">演示账号密码均为 123456，可点击下方快速填充</p>
         <el-form :model="form" :rules="rules" ref="formRef" size="large" @submit.prevent>
+          <el-form-item prop="tenantCode">
+            <el-input v-model="form.tenantCode" placeholder="租户编码（默认 default）" prefix-icon="OfficeBuilding" />
+          </el-form-item>
           <el-form-item prop="username">
             <el-input v-model="form.username" placeholder="用户名" prefix-icon="User" />
           </el-form-item>
@@ -42,8 +45,9 @@ const router = useRouter()
 const store = useUserStore()
 const formRef = ref()
 const loading = ref(false)
-const form = reactive({ username: 'admin', password: '123456' })
+const form = reactive({ tenantCode: 'default', username: 'admin', password: '123456' })
 const rules = {
+  tenantCode: [{ required: true, message: '请输入租户编码（默认 default）', trigger: 'blur' }],
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
 }

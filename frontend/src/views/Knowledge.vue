@@ -7,6 +7,8 @@
           <el-button type="primary" @click="load">查询</el-button>
           <div class="spacer"></div>
           <el-button v-if="store.isAdmin" :loading="reindexing" @click="doReindex">重建向量索引</el-button>
+          <el-button v-if="store.hasRole('ADMIN', 'DISPATCHER')" :loading="extracting" @click="doExtractTriples">LLM 抽取原因/方案</el-button>
+          <el-button @click="openTriples">查看三元组</el-button>
           <el-button v-if="store.isAdmin" type="primary" @click="openCreate">+ 新增文档</el-button>
         </div>
 
@@ -96,6 +98,23 @@
         <el-button type="primary" :loading="saving" @click="save">保存并入知识库</el-button>
       </template>
     </el-dialog>
+
+    <!-- 知识图谱三元组（LLM 抽取的 故障-原因-维修方案） -->
+    <el-dialog v-model="triplesVisible" title="知识图谱三元组：故障原因 / 维修方案（LLM 自动抽取）" width="920px">
+      <div class="triple-toolbar">
+        <el-input v-model="tripleFault" placeholder="按故障/原因/方案关键词筛选，如：轴承" clearable style="width: 260px" @keyup.enter="loadTriples" @clear="loadTriples" />
+        <el-button type="primary" @click="loadTriples">查询</el-button>
+        <span class="muted">共 {{ triples.length }} 条；由大模型从知识切片抽取并写入 knowledge_triple，重建图谱后生成 Cause / Solution 节点</span>
+      </div>
+      <el-table :data="triples" v-loading="triplesLoading" size="small" border max-height="460" empty-text="暂无三元组，可点击「LLM 抽取原因/方案」生成">
+        <el-table-column prop="faultName" label="故障类型" width="120" />
+        <el-table-column prop="cause" label="可能原因" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="solution" label="维修方案" min-width="240" show-overflow-tooltip />
+        <el-table-column prop="docTitle" label="来源文档" width="180" show-overflow-tooltip />
+        <el-table-column prop="method" label="方式" width="140" show-overflow-tooltip />
+      </el-table>
+      <template #footer><el-button @click="triplesVisible = false">关闭</el-button></template>
+    </el-dialog>
   </div>
 </template>
 
@@ -105,7 +124,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '../stores/user'
 import {
   getKnowledgeDocs, getKnowledgeDoc, createKnowledgeDoc, updateKnowledgeDoc, deleteKnowledgeDoc,
-  reindexKnowledge, searchKnowledge
+  reindexKnowledge, searchKnowledge, extractGraphTriples, getGraphTriples
 } from '../api'
 
 const store = useUserStore()
@@ -115,6 +134,39 @@ const loading = ref(false)
 const docs = ref([])
 const keyword = ref('')
 const reindexing = ref(false)
+const extracting = ref(false)
+const triplesVisible = ref(false)
+const triplesLoading = ref(false)
+const triples = ref([])
+const tripleFault = ref('')
+
+async function doExtractTriples() {
+  try {
+    await ElMessageBox.confirm('将调用大模型从当前租户的知识切片中自动抽取「故障-原因-维修方案」三元组（约 37 个切片、分 19 个批次并发调用，预计 20~60 秒），是否继续？', 'LLM 自动抽取图谱三元组', { type: 'info' })
+  } catch (e) { return }
+  extracting.value = true
+  try {
+    const res = await extractGraphTriples()
+    ElMessage.success(`抽取完成：${res.triples} 条三元组，覆盖 ${res.faults} 类故障（${res.failedBatches || 0} 个批次失败）`)
+    await openTriples()
+  } finally { extracting.value = false }
+}
+
+async function loadTriples() {
+  triplesLoading.value = true
+  try {
+    const res = await getGraphTriples(tripleFault.value || undefined)
+    triples.value = (res.items || []).map((t) => ({
+      faultName: t.fault_name || t.faultName, cause: t.cause, solution: t.solution,
+      docTitle: t.doc_title || t.docTitle, method: t.method
+    }))
+  } finally { triplesLoading.value = false }
+}
+
+async function openTriples() {
+  triplesVisible.value = true
+  await loadTriples()
+}
 
 const testing = ref(false)
 const testQuery = ref('')
@@ -208,6 +260,7 @@ onMounted(load)
 </script>
 
 <style scoped>
+.triple-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
 .grid-kb { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr); gap: 14px; align-items: start; }
 .test-panel { position: sticky; top: 0; }
 .hits { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; max-height: 520px; overflow-y: auto; }

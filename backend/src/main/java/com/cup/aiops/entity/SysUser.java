@@ -27,4 +27,11 @@ public class SysUser {
 
     @TableField(exist = false)
     private List<String> roles;
+    /** 租户信息（非数据库列；tenant_id 列由 MyBatis-Plus 租户插件自动读写） */
+    @TableField(exist = false)
+    private Long tenantId;
+    @TableField(exist = false)
+    private String tenantCode;
+    @TableField(exist = false)
+    private String tenantName;
 }

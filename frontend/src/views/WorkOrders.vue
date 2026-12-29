@@ -91,8 +91,22 @@
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item label="故障描述" prop="description">
-          <el-input v-model="form.description" type="textarea" :rows="4" maxlength="500" show-word-limit placeholder="描述故障现象、发生时间、报警信息等" />
+        <el-form-item prop="description">
+          <template #label>
+            <span class="desc-label">
+              故障描述
+              <el-button
+                size="small"
+                :type="recording ? 'danger' : 'primary'"
+                plain
+                :loading="transcribing"
+                @click="toggleRecord"
+              >{{ recording ? `■ 停止录音 ${recSeconds}s` : (transcribing ? '语音识别中…' : '🎤 语音输入') }}</el-button>
+            </span>
+          </template>
+          <el-input v-model="form.description" type="textarea" :rows="4" maxlength="500" show-word-limit placeholder="描述故障现象、发生时间、报警信息等；也可点击「语音输入」口述后自动转文字" />
+          <div v-if="recording" class="rec-hint">正在录音，请口述故障现象（最长 60 秒），再次点击按钮停止并自动转写为文字…</div>
+          <div v-else-if="transcribing" class="rec-hint">正在调用本地 Whisper 模型转写语音，请稍候…</div>
         </el-form-item>
         <el-form-item label="现场照片">
           <input type="file" accept="image/*" @change="onFileChange" />
@@ -109,10 +123,10 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useUserStore, STATUS_LABELS, STATUS_TAG_TYPE, URGENCY_TAG_TYPE } from '../stores/user'
-import { getWorkOrders, createWorkOrder, getAllDevices, uploadFile } from '../api'
+import { getWorkOrders, createWorkOrder, getAllDevices, uploadFile, transcribeAudio } from '../api'
 
 const store = useUserStore()
 const STATUS_OPTIONS = ['待派单', '待接单', '维修中', '待验收', '已归档', '已取消']
@@ -198,9 +212,82 @@ async function submitCreate() {
   }
 }
 
+// ---------------- 语音上报（浏览器 MediaRecorder 录音 → 后端 /api/ai/asr → faster-whisper 转写）----------------
+const recording = ref(false)
+const transcribing = ref(false)
+const recSeconds = ref(0)
+let mediaRecorder = null
+let recStream = null
+let recChunks = []
+let recTimer = null
+
+async function toggleRecord() {
+  if (recording.value) {
+    stopRecord()
+    return
+  }
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    ElMessage.warning('当前浏览器不支持录音，请使用 Chrome / Edge，或手动输入故障描述')
+    return
+  }
+  try {
+    recStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    const prefer = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
+    const mime = prefer.find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || ''
+    mediaRecorder = mime ? new MediaRecorder(recStream, { mimeType: mime }) : new MediaRecorder(recStream)
+    recChunks = []
+    mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) recChunks.push(e.data) }
+    mediaRecorder.onstop = async () => {
+      if (recStream) { recStream.getTracks().forEach((t) => t.stop()); recStream = null }
+      const type = mediaRecorder?.mimeType || 'audio/webm'
+      const blob = new Blob(recChunks, { type })
+      if (blob.size < 800) { ElMessage.warning('录音时间太短，请重新录制'); return }
+      const ext = type.includes('mp4') ? 'm4a' : (type.includes('ogg') ? 'ogg' : 'webm')
+      transcribing.value = true
+      try {
+        const res = await transcribeAudio(blob, `voice.${ext}`)
+        const text = (res.text || '').trim()
+        if (text) {
+          form.description = form.description?.trim() ? `${form.description.trim()} ${text}` : text
+          ElMessage.success(`语音识别完成（${res.audioSeconds || '-'} 秒，${res.durationMs || '-'} ms）`)
+        } else {
+          ElMessage.warning('没有识别到语音内容，请靠近麦克风重试')
+        }
+      } catch (e) { /* 拦截器已提示错误 */ } finally {
+        transcribing.value = false
+      }
+    }
+    mediaRecorder.start()
+    recording.value = true
+    recSeconds.value = 0
+    recTimer = setInterval(() => {
+      recSeconds.value++
+      if (recSeconds.value >= 60) stopRecord()
+    }, 1000)
+  } catch (e) {
+    ElMessage.error('无法访问麦克风：' + (e?.message || e))
+    if (recStream) { recStream.getTracks().forEach((t) => t.stop()); recStream = null }
+  }
+}
+
+function stopRecord() {
+  if (recTimer) { clearInterval(recTimer); recTimer = null }
+  recording.value = false
+  try {
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop()
+  } catch (e) { /* ignore */ }
+}
+
+onBeforeUnmount(() => {
+  if (recTimer) clearInterval(recTimer)
+  if (recStream) recStream.getTracks().forEach((t) => t.stop())
+})
+
 onMounted(load)
 </script>
 
 <style scoped>
 .preview { display: block; margin-top: 8px; max-width: 220px; max-height: 150px; border-radius: 8px; border: 1px solid #eadfd0; object-fit: cover; }
+.desc-label { display: inline-flex; align-items: center; gap: 8px; }
+.rec-hint { font-size: 12px; color: #b0741f; margin-top: 4px; line-height: 1.5; }
 </style>

@@ -1,31 +1,36 @@
 # -*- coding: utf-8 -*-
-"""知识库：切片向量化入库、删除、重建索引、混合检索（向量余弦 + 关键词重叠重排）"""
+"""知识库：切片向量化入库、删除、重建索引、混合检索（向量余弦 + 关键词重叠重排）
+
+多租户：向量切片带 tenant_id 元数据，检索/重建/删除均按当前租户隔离。
+"""
 import logging
 import re
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 
 import numpy as np
 
 from .chunking import split_text
 from .db import execute, execute_many, fetch_docs
 from .embeddings import get_embedder
+from .tenant import current_tenant
 from .vector_store import get_vector_store
 
 logger = logging.getLogger("aiops.kb")
 
 
-def _sync_chunks_to_db(doc_id: int, chunks: List[str]):
+def _sync_chunks_to_db(doc_id: int, chunks: List[str], tenant_id: Optional[int] = None):
     """把切片回写到 MySQL knowledge_chunk，并更新 knowledge_doc 的索引状态，便于后台展示。"""
+    tid = int(tenant_id) if tenant_id else current_tenant()
     try:
         execute("DELETE FROM knowledge_chunk WHERE doc_id = %s", (int(doc_id),))
-        rows = [(int(doc_id), i, c, len(c)) for i, c in enumerate(chunks)]
+        rows = [(int(doc_id), tid, i, c, len(c)) for i, c in enumerate(chunks)]
         execute_many(
-            "INSERT INTO knowledge_chunk (doc_id, chunk_index, content, char_count) VALUES (%s, %s, %s, %s)",
+            "INSERT INTO knowledge_chunk (doc_id, tenant_id, chunk_index, content, char_count) VALUES (%s, %s, %s, %s, %s)",
             rows,
         )
         execute(
-            "UPDATE knowledge_doc SET indexed = 1, chunk_count = %s WHERE id = %s",
-            (len(chunks), int(doc_id)),
+            "UPDATE knowledge_doc SET indexed = 1, chunk_count = %s WHERE id = %s AND tenant_id = %s",
+            (len(chunks), int(doc_id), tid),
         )
     except Exception:
         logger.exception("切片回写 MySQL 失败 doc_id=%s", doc_id)
@@ -47,7 +52,8 @@ def _bigrams(text: str) -> Set[str]:
     return {s[i:i + 2] for i in range(len(s) - 1)} or {s}
 
 
-def index_document(doc_id: int, title: str, source_type: str, content: str, replace: bool = True, sync_db: bool = False) -> List[Dict[str, Any]]:
+def index_document(doc_id: int, title: str, source_type: str, content: str, replace: bool = True,
+                   sync_db: bool = False, tenant_id: Optional[int] = None) -> List[Dict[str, Any]]:
     """切片并向量化入库。
 
     sync_db=False（默认，供后端 /ai/kb/ingest 调用）：只写向量库，不写 MySQL。
@@ -55,6 +61,7 @@ def index_document(doc_id: int, title: str, source_type: str, content: str, repl
     数据库事务中，若这里再 UPDATE knowledge_doc 会与后端事务互相等待行锁（实测卡 50s 锁超时）。
     sync_db=True：AI 服务独立重建索引（/ai/kb/reindex）时顺带回写 MySQL。
     """
+    tid = int(tenant_id) if tenant_id else current_tenant()
     chunks = split_text(content)
     if not chunks:
         return []
@@ -71,13 +78,14 @@ def index_document(doc_id: int, title: str, source_type: str, content: str, repl
             "title": title,
             "source_type": source_type or "设备手册",
             "content": chunk,
+            "tenant_id": tid,
             "vector": [float(x) for x in np.asarray(vec, dtype=np.float32).tolist()],
         })
     if replace:
         store.delete_doc(doc_id)
     store.upsert(items)
     if sync_db:
-        _sync_chunks_to_db(doc_id, chunks)
+        _sync_chunks_to_db(doc_id, chunks, tid)
     return [{"chunk_index": i, "content": c, "char_count": len(c)} for i, c in enumerate(chunks)]
 
 
@@ -87,18 +95,25 @@ def delete_document(doc_id: int):
 
 
 def reindex_all() -> Dict[str, Any]:
-    docs = fetch_docs()
+    """重建当前租户的知识索引（不影响其他租户的文档与向量）。"""
+    tid = current_tenant()
+    docs = fetch_docs(tid)
     store = get_vector_store()
-    store.clear()
-    # 重建前先把所有文档标记为未索引，避免残留旧的 chunk_count
-    execute("UPDATE knowledge_doc SET indexed = 0, chunk_count = 0")
-    execute("DELETE FROM knowledge_chunk")
+    # 只清理当前租户的旧向量（其他租户的向量保留）
+    for d in docs:
+        try:
+            store.delete_doc(int(d["id"]))
+        except Exception:
+            pass
+    # 重建前先把当前租户的文档标记为未索引并清空其切片，避免残留旧的 chunk_count
+    execute("UPDATE knowledge_doc SET indexed = 0, chunk_count = 0 WHERE tenant_id = %s", (tid,))
+    execute("DELETE FROM knowledge_chunk WHERE tenant_id = %s", (tid,))
     indexed_docs, total_chunks, errors = 0, 0, []
     for d in docs:
         try:
             result = index_document(
                 int(d["id"]), d["title"], d.get("source_type") or "设备手册", d.get("content") or "",
-                replace=False, sync_db=True
+                replace=False, sync_db=True, tenant_id=tid
             )
             total_chunks += len(result)
             indexed_docs += 1
@@ -109,6 +124,7 @@ def reindex_all() -> Dict[str, Any]:
         "docs": len(docs),
         "indexed": indexed_docs,
         "chunks": total_chunks,
+        "tenantId": tid,
         "embedder": get_embedder().name,
         "vector_backend": store.name,
     }
@@ -117,18 +133,23 @@ def reindex_all() -> Dict[str, Any]:
     return out
 
 
-def search_chunks(query: str, top_k: int = 5, boost_titles: set = None, mode: str = "hybrid") -> List[Dict[str, Any]]:
+def search_chunks(query: str, top_k: int = 5, boost_titles: set = None, mode: str = "hybrid",
+                  tenant_id: Optional[int] = None) -> List[Dict[str, Any]]:
     """混合检索（支持三种打分模式，便于消融评测）：
     - vector：仅按向量余弦相似度排序；
     - hybrid：0.75×余弦 + 0.25×关键词 bigram 重叠；
     - hybrid_graph：hybrid + 图谱关联文档 +0.06 加权（需传 boost_titles）。
     """
+    tid = int(tenant_id) if tenant_id else current_tenant()
     embedder = get_embedder()
     store = get_vector_store()
     if store.count() == 0:
         return []
-    qvec = embedder.encode([query])[0]
-    candidates = store.search(qvec, top_k=max(top_k * 3, 12))
+    if hasattr(embedder, "encode_query"):
+        qvec = embedder.encode_query([query])[0]
+    else:
+        qvec = embedder.encode([query])[0]
+    candidates = store.search(qvec, top_k=max(top_k * 3, 12), tenant_id=tid)
     qb = _bigrams(query)
     for c in candidates:
         cb = _bigrams(c.get("content", "") + " " + c.get("title", ""))

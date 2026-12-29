@@ -55,6 +55,8 @@ powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1
 | operator | 张伟 | OPERATOR | 上报故障、查看本人上报记录、对已归档工单满意度评价 |
 | operator2 | 刘洋 | OPERATOR | 同上 |
 
+> 多租户登录：登录页「租户编码」默认 `default`（上述账号均属默认租户）；平台租户 admin 可在「租户管理」创建新租户（自动生成该租户的 ADMIN 账号、9 个设备类别与 17 条预警规则），子租户用户登录时填写对应租户编码即可，数据、看板、AI 问答完全隔离。
+
 ---
 
 ## 二、本机环境与端口约定
@@ -85,7 +87,10 @@ powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1
 │  └─ target\aiops-backend-1.0.0.jar
 ├─ ai-service\         FastAPI + LangChain
 │  └─ app\ config.py db.py chunking.py embeddings.py vector_store.py kb.py llm.py graph.py main.py
+│     └─ asr.py triples.py lora.py tenant.py（语音识别 / 三元组抽取 / LoRA 适配器 / 多租户上下文）
 │     └─ agents\ query_rewrite.py retriever.py generator.py（含 validate_draft / reflect_if_needed）
+│  └─ finetune\ common.py build_dataset.py train_lora_embedding.py eval_embedding.py（嵌入空间 LoRA 微调）
+│  └─ models\ m3e-base\ · whisper\ · lora_adapter.npz（本地模型与适配器，已被 .gitignore 忽略）
 │  └─ tests\test_reflection.py  反思闭环单元测试（pytest，9 项）
 │  └─ data\milvus_aiops.db  Milvus Lite 持久化文件（集合 aiops_knowledge，37 个切片，768 维 m3e-base 向量；已被 .gitignore 忽略）
 │     └─ data\vectors.json   本地 numpy 向量库（VECTOR_BACKEND=local 时使用）
@@ -94,9 +99,9 @@ powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1
 ├─ miniprogram\        微信小程序原生（无框架）
 │  └─ pages\{login, home, devices, report, orders, order-detail, ai, mine}
 ├─ knowledge_base\     8 份知识文档（设备手册 / 点检润滑规程 / 14 条历史故障案例汇编）
-├─ sql\                schema.sql（17 张表，含 biz_sequence 序列表）· seed_base.sql（角色/用户/设备/备件/17 条预警规则）· migration_20261224.sql（老库手动迁移脚本）
+├─ sql\                schema.sql（20 张表，含 biz_sequence / sys_tenant / work_order_collab / knowledge_triple）· seed_base.sql（角色/用户/设备/备件/17 条预警规则）· migration_20261224.sql · migration_20261224_multi_tenant.sql（老库手动迁移脚本）
 ├─ scripts\            seed_extra.py · start-all / stop-all / init-db / backup-db · full_test.py（接口级全量测试）· ui_e2e.py（管理后台浏览器端到端测试，Playwright + Edge 无头）· perf_test.py（并发压测）· eval_retrieval.py（检索消融与问答评测）
-├─ docs\               01 需求与架构 · 02 数据库设计 · 03 接口文档 · 04 演示脚本 · 05 MVP 验收记录 · 06 大模型生成对比测试 · 07 压测与性能报告 · 08 检索与问答效果评测 · 09 毕业论文初稿骨架 · 10 中期检查与进度报告 · 11 终期答辩 PPT 逐页大纲
+├─ docs\               01 需求与架构 · 02 数据库设计 · 03 接口文档 · 04 演示脚本 · 05 MVP 验收记录 · 06 大模型生成对比测试 · 07 压测与性能报告 · 08 检索与问答效果评测 · 09 毕业论文初稿骨架 · 10 中期检查与进度报告 · 11 终期答辩 PPT 逐页大纲 · 12 开题承诺补齐实现与验证报告
 └─ .runtime\           本地运行时（已被 .gitignore 忽略）：便携工具（tools\）、MySQL 数据目录、llama.cpp 与模型（llm\）、Neo4j harness 工程与数据（neo4j-server\、neo4j\）、UI 测试截图（ui_shots\）与全部服务日志
 ```
 
@@ -130,11 +135,16 @@ powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1
 - **性能压测与扩规模对比**：`scripts\perf_test.py` 当前覆盖 16 个场景（新增 50 并发看板/设备/工单读与 50 线程小程序并发写库），实测 **3068 次请求、0 错误**；50 并发读 P95 460~510 ms，50 并发上报写库平均 481.3 ms、P95 852.5 ms、最大 962.8 ms，**100% ≤1s 且工单号零重号**（满足开题报告 ≥50 节点并发与移动端入库 ≤1s 指标）。早期 11 场景 1518 请求基线与扩规模（200 设备 / 745 指标 / 530 工单）对比见 `docs\07-压测与性能报告.md` §7（历史数据，保留原口径）。
 - **检索消融与问答效果评测**：`POST :8000/ai/kb/search` 新增可选 `mode`（`vector` / `hybrid` / `hybrid_graph`，默认 `hybrid` 兼容旧调用）；`scripts\eval_retrieval.py` 在 18 道可答题 + 2 道边界题上评测：纯向量 Hit@1 94.4% → 混合检索 100%（+11 ms）；图谱加权无排序增益（648 ms），价值在关系事实注入；生成对比：抽取式 63.0%（6/18 全要点、0.59 s）、本地 3B 78.3%（14/18、49.93 s）、DeepSeek 100%（18/18 全要点、边界拒答 2/2、2.89 s），详见 `docs\08-检索与问答效果评测.md`。
 - **DeepSeek 云端大模型实测**：`ai-service\.env` 已切到 `deepseek-chat`（`https://api.deepseek.com/v1`），20 题平均 2.89 s/题（2.28~3.63 s）；切换只需修改本地 `.env` 三项并重启 AI 服务（`.env` 与 `.env.bak*` 均已加入 `.gitignore`，仅本地保存，切勿提交仓库）。
-- **论文与答辩材料**：`docs\09-毕业论文初稿骨架.md`（摘要、7 章骨架、参考文献）、`docs\10-中期检查与进度报告.md`（含 2027-05 进度表与 2027-02 软件基本正常运行节点）、`docs\11-终期答辩PPT逐页大纲.md`（14 页逐页要点 + 讲稿 + 12 条答辩问答）。
+- **多租户数据隔离（2026-12-24 补齐）**：新增 `sys_tenant`，16 张业务表加 `tenant_id`、6 个全局唯一索引迁移为租户内唯一（老库由 `SchemaUpgradeRunner` 启动时幂等迁移，旧数据回填默认租户 1）；MyBatis-Plus `TenantLineInnerInterceptor` 自动过滤/写入，JWT 携带 `tenantId/tenantCode/tenantName`，登录支持可选 `tenantCode`（缺省 `default`，兼容旧端）；看板缓存键按租户区分、`AiGateway`（含 SSE）加 `X-Tenant-Id`、AI 服务 ASGI 中间件 + ContextVar 对 db/kb/vector_store/graph/triples 全链路租户过滤；`/api/tenants` 列表/创建（复制默认租户 9 个设备类别 + 17 条预警规则 + 建租户管理员）/启停/current，仅平台租户 ADMIN 可管理（子租户管理员越权被拒，前端菜单与路由同步隐藏拦截）；前端新增「租户管理」页。边界路径已补测：子租户上传知识文档→索引→仅本租户可检索/问答、子租户工单全流程（上报→派单→接单→完成→归档）、子租户预警编号 `ALT{租户ID}-yyyyMMddNNN` 与每 60 s 定时评估逐租户执行（不串默认租户）。
+- **可视化应急指挥大屏 + 跨部门调度（2026-12-24 补齐）**：新表 `work_order_collab`；`GET /api/command/overview` 聚合 KPI、严重预警、24 h 预警趋势、在办工单（含协作待处理数）、工程师负载、设备状态、故障热力图、协作任务；`/api/command/depts`、`GET/POST /api/work-orders/{id}/collabs`、`PUT /api/command/collabs/{id}/status`（待响应→处理中→已完成，写 `COLLAB` 处理记录并联动看板缓存失效）；前端 `/command` 深色全屏大屏（10 s 自动刷新、ECharts、一键智能派单、新建/推进协作）+ 工单详情「跨部门协作调度」卡片。
+- **语音上报 ASR（2026-12-24 补齐）**：AI 服务 `app/asr.py` 懒加载 `faster-whisper base` int8（CPU，缓存在 `ai-service\models\whisper`，中文 `initial_prompt` + VAD + `zhconv` 繁转简）；`POST /ai/asr` / `POST /api/ai/asr`（multipart 字段 `file`，任意登录角色）；Web 工单上报弹窗「🎤 语音输入」（MediaRecorder → 转文字追加描述），小程序 `report` 页 `wx.getRecorderManager()` 录音 mp3 + `wx.uploadFile` 上传。实测：5.94 s 合成语音约 1.1~1.5 s 转出「3号空压机排气温度过高报警,请尽快安排维修。」；WAV/MP3/WebM(Opus)/M4A(AAC)/OGG(Vorbis) 5 种格式结果一致；Edge 无头假麦克风（`--use-fake-device-for-media-stream` 喂 WAV）走通「点击语音输入→MediaRecorder 录音→停止→自动转写回填故障描述」全链路。
+- **知识图谱「故障原因 / 维修方案」+ LLM 自动抽取（2026-12-24 补齐）**：新表 `knowledge_triple`；`POST /ai/graph/extract`（ADMIN/DISPATCHER）按文档每 2 个切片一批、4 线程调用 DeepSeek 抽取 JSON 三元组并去重入库（实测 37 切片 / 19 批 / 15.1 s → 198 条、20 类故障）；`GET /ai/graph/triples?fault=` 查询；`graph.py` 重建时生成 `Cause/Solution` 节点与 `FAULT_CAUSED_BY/FAULT_SOLVED_BY` 关系；Neo4j 连接态重建实测 **434 节点 / 598 关系**（基础图 71/202 + Cause 181 + Solution 182 节点 + FAULT_CAUSED_BY 198 + FAULT_SOLVED_BY 198 关系，图谱查询/问答返回「可能原因/维修方案」事实），Neo4j 不可用时自动降级为 MySQL 三元组兜底；知识库页新增「LLM 抽取原因/方案」「查看三元组」。`.runtime\neo4j-server` 已重建 Maven 工程并打包 `neo4j-harness-server-1.0.0.jar`（146.9 MB，`start-all.ps1` 可自动拉起）。
+- **轻量级微调 LoRA 适配器（2026-12-24 补齐，当日晚间重跑）**：冻结 `m3e-base`（768 维，`ai-service\models\m3e-base`），只训练查询侧低秩矩阵 `q'=normalize(q+scale·(q·A)·B)`（rank 16，24,576 参数，底座冻结）；`finetune\` 四个脚本：`build_dataset.py`（DeepSeek 为每个切片生成口吻自然提问，`--per-chunk 2` 产出 74 条、`--per-chunk 4` 产出 148 条）、`train_lora_embedding.py`（PyTorch InfoNCE，候选池=全部 37 切片，按验证集 loss 早停选优，输出默认适配器 + `lora_adapter_meta.json`）、`eval_embedding.py`（18 题对比，产出 `.runtime\lora_eval.json`）；`app/lora.py` + `embeddings.encode_query()` 运行时接入，默认 `EMBEDDING_LORA_ENABLED=false`。**如实结果**：改进后重跑 3 组配置（v2_2x / v2_4x / v2_4x_r8），验证集最优的 v2_4x 设为默认适配器（bestValLoss 2.8919 @step 375），其 18 题评测 Hit@1 83.3%（基线 94.4%）、Hit@3/5 100%、Recall@5 0.972、MRR 0.917；E04 主文档名次 3→1 修复，但 E07/E11/E16 从第 1 降至第 2、E06 次文档跌出 Top-5，**整体仍低于基线**。另以 `EMBEDDING_BACKEND=sentence_transformers + 本地 m3e + LoRA=true` 实测在线检索链路（`/health` embedder 768d、lora.active=true、E04/E16/E02/E18 Top1 均命中），随后已恢复 hashing 基线与原向量库。默认关闭不影响基线，详见 `docs\12` §5。
+- **论文与答辩材料**：`docs\09-毕业论文初稿骨架.md`（摘要、7 章骨架、参考文献）、`docs\10-中期检查与进度报告.md`（含 2027-05 进度表与 2027-02 软件基本正常运行节点）、`docs\11-终期答辩PPT逐页大纲.md`（14 页逐页要点 + 讲稿 + 12 条答辩问答）、`docs\12-开题承诺补齐实现与验证报告.md`（本轮 5 项功能的实现细节、验证数据与如实局限）。
 
-**尚未做 / 受限项（如实列出）**：语音上报 ASR、可视化应急指挥大屏、轻量级微调（LoRA 等，当前用 RAG/KG-RAG）、多租户隔离（当前为 RBAC + 数据归属隔离）、微信开发者工具真机/模拟器运行验证（本机未安装该工具，仅完成 JS/JSON 静态校验与接口层验证）、独立部署的 Milvus / Neo4j 服务（本机无 Docker/WSL，当前用官方 Milvus Lite / local 向量库与 Neo4j harness，同一套 API）、10 万设备与百万向量规模实测、本地 3B 模型 GPU 推理（本机无 GPU）、毕业设计正式答辩与查重提交（需本人完成）。
+**尚未做 / 受限项（如实列出）**：微信开发者工具真机/模拟器运行验证（本机未安装该工具与小程序 AppID，仅完成 JS 静态校验与接口层验证）、真实物理麦克风与小程序的语音上报真机验证（浏览器链路已用假麦克风 WAV 实测通过）、独立部署的 Milvus / Neo4j 服务（本机无 Docker/WSL，当前用官方 Milvus Lite / local 向量库与 Neo4j harness 内嵌 JVM，同一套 Bolt/API）、10 万设备与百万向量规模实测、本地 3B 模型 GPU 推理（本机无 NVIDIA GPU）、LoRA 在 74/148 条合成数据与多组超参下仍未超过 18 题 m3e-base 基线（Hit@1 83.3%~88.9% vs 94.4%，默认关闭，见 `docs\12`）、毕业设计正式答辩与查重提交（需本人完成）。
 
-**当前全量验证口径（2026-12-24 复测）**：`scripts\full_test.py` 执行 302 项全部通过（A~M + O 段；Neo4j 未启动时自动跳过 N 段 18 项断言，图谱启动时总计 320 项）；`ai-service/tests/test_reflection.py` 9/9 通过；`scripts\perf_test.py` 16 场景 3068 请求 0 错误、50 并发写 100% ≤1s；`frontend` `npm run build` 通过。历史 283 项 / 11 场景 1518 请求 / 73 项浏览器 E2E 记录保留在 `docs\05`、`docs\07` 等历史报告中，不篡改旧日志。
+**当前全量验证口径（2026-12-24 晚复测）**：`scripts\full_test.py` 在 Neo4j 连接状态下执行 **400 项全部通过**（A~P 段：原 302 项 + N 段 18 项 + P 段 80 项，0 跳过）；新增页面浏览器验证 `scripts\ui_new_features.py` 13/13 通过（指挥大屏/租户管理/三元组弹窗/语音输入/工单协作卡片/子租户菜单与路由拦截，无 JS 报错）；浏览器假麦克风录音→ASR 5/5、ASR 多格式 5/5、多租户定时评估逐租户执行 1/1 通过；`ai-service/tests/test_reflection.py` 9/9 通过；`scripts/perf_test.py` 16 场景 3068 请求 0 错误、50 并发写 100% ≤1s；`frontend` `npm run build` 通过。历史 358 项 / 302 项 / 283 项 / 11 场景 1518 请求 / 73 项浏览器 E2E 记录保留在 `docs\05`、`docs\07`、`docs\08`、`docs\12` 等报告中，不篡改旧日志。
 
 **AI 最小可用链路（已实现并实测走通）**
 
