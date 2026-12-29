@@ -9,3 +9,9 @@ sentence-transformers>=3.0
 pymilvus>=2.5
 python-dotenv>=1.0
 pydantic-settings>=2.0
+python-multipart>=0.0.9
+# 语音上报 ASR（本地 faster-whisper + 繁体转简体）
+faster-whisper>=1.2.1
+# faster-whisper 1.2.1 仍向 av.open 传 metadata_errors，PyAV 19 已移除该参数，固定 15.x 兼容版本
+av==15.1.0
+zhconv>=1.4.3

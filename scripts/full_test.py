@@ -722,19 +722,27 @@ if not SKIP_GRAPH:
     _conn = db(); _cur = _conn.cursor()
     _cur.execute("SELECT COUNT(DISTINCT cause), COUNT(DISTINCT solution), COUNT(*) FROM knowledge_triple WHERE tenant_id=1")
     DB_CAUSE, DB_SOL, DB_TRIPLE = _cur.fetchone()
+    # Fault 节点 = 已归档工单故障类型 ∪ 三元组故障类型（本地小模型可能归纳出新故障名，不能写死 22）
+    # 两表字段排序规则不同，直接在 UNION 会报 Illegal mix of collations，故在 Python 侧求并集
+    _cur.execute("SELECT DISTINCT fault_type FROM work_order WHERE tenant_id=1 AND status='已归档' AND fault_type IS NOT NULL AND fault_type<>''")
+    base_faults = {r[0] for r in _cur.fetchall()}
+    _cur.execute("SELECT DISTINCT fault_name FROM knowledge_triple WHERE tenant_id=1 AND fault_name IS NOT NULL AND fault_name<>''")
+    triple_faults = {r[0] for r in _cur.fetchall()}
+    DB_FAULTS = len(base_faults | triple_faults)
     _conn.close()
-    EXP_NODES = 71 + int(DB_CAUSE) + int(DB_SOL)
+    # 基础图 71 节点含 22 个 Fault；三元组新故障名会额外增加 Fault 与可能的 MENTIONS 关系
+    EXP_NODES = 71 + (DB_FAULTS - 22) + int(DB_CAUSE) + int(DB_SOL)
     EXP_RELS = 202 + 2 * int(DB_TRIPLE)
     gs = ok("N1 图谱统计接口可用且已连接", call("GET", "/ai/graph/stats", ADM),
             lambda d: d["enabled"] is True and d["connected"] is True and d["nodes"] >= EXP_NODES and d["relationships"] >= EXP_RELS
             and d["labels"].get("Fault", 0) >= 20 and d["labels"].get("Document") == 8 and "MENTIONS" in d["relationTypes"]
-            and d["labels"].get("Cause") == DB_CAUSE and d["labels"].get("Solution") == DB_SOL
-            and d["relationTypes"].get("FAULT_CAUSED_BY") == DB_TRIPLE and d["relationTypes"].get("FAULT_SOLVED_BY") == DB_TRIPLE)
+            and d["labels"].get("Cause", 0) == DB_CAUSE and d["labels"].get("Solution", 0) == DB_SOL
+            and d["relationTypes"].get("FAULT_CAUSED_BY", 0) == DB_TRIPLE and d["relationTypes"].get("FAULT_SOLVED_BY", 0) == DB_TRIPLE)
     ok("N2 操作工可只读图谱统计", call("GET", "/ai/graph/stats", OPR), lambda d: d["connected"] is True)
     err("N3 操作工无权重建图谱", call("POST", "/ai/graph/rebuild", OPR), 403)
     err("N4 工程师无权重建图谱", call("POST", "/ai/graph/rebuild", ENG), 403)
     rb = ok("N5 管理员重建图谱：基础图 + 三元组 Cause/Solution 节点与关系", call("POST", "/ai/graph/rebuild", ADM, timeout=180),
-            lambda d: d["rebuilt"] is True and d["nodes"] == EXP_NODES and d["relationships"] == EXP_RELS and d["faults"] == 22 and d["documents"] == 8
+            lambda d: d["rebuilt"] is True and d["nodes"] == EXP_NODES and d["relationships"] >= EXP_RELS and d["faults"] == DB_FAULTS and d["documents"] == 8
             and d["devices"] == 20 and d["parts"] == 12 and d["causes"] == DB_CAUSE and d["solutions"] == DB_SOL
             and d["triples"] == DB_TRIPLE and d["docFaultLinks"] > 0)
     aist = ok("N6 /ai/status 返回图谱状态", call("GET", "/ai/status", OPR), lambda d: d["healthy"] is True and d.get("graph", {}).get("connected") is True and d["graph"]["nodes"] == EXP_NODES)

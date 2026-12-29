@@ -347,7 +347,7 @@ def main():
         # 派单
         page.locator(".head-actions button", has_text="派单").click()
         d = dialog(page)
-        pick_option(page, d, "维修工程师", text="赵敏")
+        pick_option(page, d, "手动指定工程师", text="赵敏")
         dialog_button(d, "确认派单")
         expect_toast(page, "派单成功")
         page.wait_for_timeout(1200)
@@ -420,6 +420,16 @@ def main():
         t0 = time.time()
         page.locator(".input-row button", has_text="发送").click()
         page.wait_for_selector(".msg.assistant .msg-text", timeout=240000)
+        # 流式接口先推送 meta 建立消息气泡，再逐段 delta，最后 done（耗时）与 saved（会话落库）；
+        # 必须等 done 与 saved 都完成后再读取回答文本和会话列表，否则只读到刚建立气泡时的前几个字
+        page.wait_for_function("""() => {
+            const metas = [...document.querySelectorAll('.msg.assistant .msg-meta')];
+            if (!metas.length) return false;
+            const last = metas[metas.length - 1];
+            const loading = document.querySelector('.input-row button.el-button--loading');
+            return /耗时/.test(last.innerText) && !loading;
+        }""", timeout=240000)
+        page.wait_for_function("(n) => document.querySelectorAll('.conv-item').length === n + 1", arg=conv_before, timeout=30000)
         elapsed = round(time.time() - t0, 1)
         page.wait_for_timeout(800)
         ans = page.locator(".msg.assistant .msg-text").last.inner_text()
@@ -654,9 +664,9 @@ def main():
         page.fill(kw_input, "")
         page.locator(".panel").first.locator(".toolbar button", has_text="查询").click()
         wait_arows(10)
-        # 规则表 15 条
+        # 规则表以种子库为准（15 条基础规则 + 累计运行时长预警 + 近30天故障频发 = 17 条）
         rules_rows = page.locator(".panel").nth(1).locator(".el-table__body-wrapper tbody tr.el-table__row").count()
-        check("U63 预警规则表渲染 15 条规则", rules_rows == 15, f"rules={rules_rows}")
+        check("U63 预警规则表渲染 17 条规则", rules_rows == 17, f"rules={rules_rows}")
         # 立即评估
         page.locator("button", has_text="立即评估").click()
         expect_toast(page, "评估完成", timeout=15000)
@@ -681,14 +691,16 @@ def main():
         # 绩效统计
         click_menu(page, "绩效统计")
         page.wait_for_url("**/stats")
-        page.wait_for_function("document.querySelectorAll('.stat-card').length === 6", timeout=15000)
+        page.wait_for_function("document.querySelectorAll('.stat-card').length === 7", timeout=15000)
         page.wait_for_function("document.querySelectorAll('canvas').length >= 3", timeout=15000)
         page.wait_for_timeout(1200)
-        check("U66 绩效统计 6 张指标卡与 3 个 ECharts 图表渲染", page.locator(".stat-card").count() == 6 and page.locator("canvas").count() >= 3,
+        check("U66 绩效统计 7 张指标卡与 3 个 ECharts 图表渲染", page.locator(".stat-card").count() == 7 and page.locator("canvas").count() >= 3,
               f"cards={page.locator('.stat-card').count()} canvas={page.locator('canvas').count()}")
-        stats_rows = visible_rows(page)
+        # 绩效页含「工程师绩效明细」和「数据库备份」两张表，须限定到工程师明细所在 panel，避免把备份行/表头算进来
+        eng_panel = page.locator(".panel").filter(has=page.locator(".panel-title", has_text="工程师绩效明细")).first
+        stats_rows = eng_panel.locator(".el-table__body-wrapper tbody tr.el-table__row:visible")
         stats_all = " ".join(stats_rows.nth(i).inner_text() for i in range(stats_rows.count()))
-        head_txt = page.locator(".el-table__header-wrapper").last.inner_text() if page.locator(".el-table__header-wrapper").count() else ""
+        head_txt = eng_panel.locator(".el-table__header-wrapper").inner_text()
         check("U67 工程师绩效明细 2 行（王强/赵敏）且表头含完成率与 8h 内完成率",
               stats_rows.count() == 2 and "王强" in stats_all and "赵敏" in stats_all
               and "84.6" in stats_all and "完成率" in head_txt and "8h 内完成率" in head_txt,

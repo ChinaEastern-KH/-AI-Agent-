@@ -719,8 +719,8 @@ def main():
                 {"from": "human", "value": s["user_input"]},
                 {"from": "gpt", "value": s["answer"]},
             ],
-            "meta": {"sourceType": s["source_type"], "sourceId": s["source_id"], "docTitle": s.get("doc_title", ""),
-                     "question": s["question"]},
+            "meta": {"sourceType": str(s["source_type"]), "sourceId": str(s["source_id"]), "docTitle": str(s.get("doc_title", "")),
+                     "question": str(s["question"])},
         }
 
     (out_dir / "train.json").write_text("\n".join(json.dumps(to_record(s), ensure_ascii=False) for s in train) + "\n", encoding="utf-8")

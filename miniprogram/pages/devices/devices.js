@@ -37,7 +37,10 @@ Page({
     this.setData({ loading: true })
     const page = reset ? 1 : this.data.page + 1
     try {
-      const res = await get('/devices', { keyword: this.data.keyword || undefined, page, size: this.data.size })
+      const params = { page, size: this.data.size }
+      const keyword = (this.data.keyword || '').trim()
+      if (keyword) params.keyword = keyword
+      const res = await get('/devices', params)
       const records = (res.records || []).map((d) => Object.assign({}, d, { tagClass: STATUS_TAG[d.status] || 'tag-gray' }))
       this.setData({
         list: reset ? records : this.data.list.concat(records),

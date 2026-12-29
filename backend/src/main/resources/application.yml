@@ -26,6 +26,10 @@ spring:
     multipart:
       max-file-size: 20MB
       max-request-size: 20MB
+  mvc:
+    async:
+      # 本地 3B 模型首 token/整段生成可能超过默认 30s，SSE 流式接口需大于 AI 超时时间（180s）
+      request-timeout: ${SPRING_MVC_ASYNC_REQUEST_TIMEOUT:300000}
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: Asia/Shanghai
@@ -47,6 +51,7 @@ app:
   ai:
     base-url: ${AI_BASE_URL:http://127.0.0.1:8000}
     timeout-ms: ${AI_TIMEOUT_MS:180000}
+    extract-timeout-ms: ${AI_EXTRACT_TIMEOUT_MS:900000}
   upload-dir: ${UPLOAD_DIR:./uploads}
   backup:
     enabled: ${BACKUP_ENABLED:true}

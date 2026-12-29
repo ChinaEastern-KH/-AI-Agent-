@@ -1,5 +1,5 @@
 ﻿# ============================================================
-# 一键启动：MySQL(3307) -> Redis(6379, 可选降级) -> Neo4j 图谱(7687, 可选) -> 后端(8080) -> 本地大模型(11434, 可选) -> AI 服务(8000) -> 前端(5173)
+# 一键启动：MySQL(3307) -> Redis(6379, 可选降级) -> Neo4j 图谱(7687, 可选) -> 后端(8080) -> 本地大模型(自动探测：NVIDIA→llama.cpp 11434 / 仅 Intel→OpenVINO 11435) -> AI 服务(8000) -> 前端(5173)
 # 用法：在终端执行 scripts\start-all.ps1
 # 说明：自动探测 .runtime\tools 下的便携 JDK17 / Maven / MySQL / Redis 与 .runtime\venv 虚拟环境；
 #       中文项目路径通过 NTFS 目录联接映射为纯 ASCII 路径供 MySQL 使用，避免 my_getopt / ANSI 编码乱码。
@@ -84,8 +84,11 @@ $redisLocal = Join-Path $Tools 'redis\redis-server.exe'
 if (Test-Path $redisLocal) { $RedisExe = $redisLocal } else { $RedisExe = (Get-Command redis-server -ErrorAction SilentlyContinue).Source }
 
 # ---- 为中文路径生成纯 ASCII 目录联接（供 MySQL basedir / datadir 使用） ----
+# 注意：%LOCALAPPDATA% 在中文 Windows 用户名下含非 ASCII 字符（如 C:\Users\你爹\...），
+#      MySQL 会把它解析成 ?? 导致启动失败；这里统一改用 C:\Users\Public（纯 ASCII、所有用户可写）。
 function Get-AsciiJunction([string]$LinkName, [string]$TargetPath) {
-    $asciiBase = Join-Path $env:LOCALAPPDATA ('Temp\aiops-mysql-junction-' + $LinkName)
+    $publicRoot = if ($env:PUBLIC) { $env:PUBLIC } else { 'C:\Users\Public' }
+    $asciiBase = Join-Path $publicRoot ('aiops-mysql-junction-' + $LinkName)
     $needCreate = $true
     if (Test-Path $asciiBase) {
         $item = Get-Item $asciiBase -Force
@@ -119,7 +122,7 @@ if (Test-Port 3307) {
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
     $asciiHome = Get-AsciiJunction 'home' $MysqlHome
     $asciiData = Get-AsciiJunction 'data' $dataDir
-    $tmpDir = Join-Path $env:LOCALAPPDATA 'Temp\aiops-mysql-home'
+    $tmpDir = Join-Path (if ($env:PUBLIC) { $env:PUBLIC } else { 'C:\Users\Public' }) 'aiops-mysql-home'
     New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
     $iniPath = Join-Path $tmpDir 'my.ini'
     $ini = @(
@@ -224,17 +227,32 @@ if (Test-Port 8080) {
     }
 }
 
-Write-Host '=== 5/7 本地大模型 llama-server (11434，可选) ==='
-if (Test-Port 11434) {
-    Write-Host '本地大模型已在运行'
+Write-Host '=== 5/7 本地大模型（自动探测后端：NVIDIA→llama.cpp / 仅 Intel→OpenVINO） ==='
+# 确保 .env 存在（自动切换脚本可能重启 AI 服务）
+$envPath5 = Join-Path $Root 'ai-service\.env'
+if (-not (Test-Path $envPath5)) {
+    Copy-Item (Join-Path $Root 'ai-service\.env.example') $envPath5
+    Write-Host '[提示] 已从 .env.example 生成 ai-service\.env'
+}
+$autoBackendScript = Join-Path $Root 'ai-service\llm_finetune\scripts\12_auto_select_backend.ps1'
+if (Test-Path $autoBackendScript) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $autoBackendScript
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host '[WARN] 自动后端选择失败，继续按 ai-service\.env 原配置启动（AI 不可用时降级抽取式）' -ForegroundColor Yellow
+    }
 } else {
-    $llamaExe = Join-Path $Root '.runtime\llm\llama-cpu\llama-server.exe'
-    $llamaModel = Join-Path $Root '.runtime\llm\models\qwen2.5-3b-instruct-q4_k_m.gguf'
-    if ((Test-Path $llamaExe) -and (Test-Path $llamaModel)) {
-        Start-Process -FilePath $llamaExe -ArgumentList '-m', "`"$llamaModel`"", '--host', '127.0.0.1', '--port', '11434', '-c', '4096', '-t', '8', '--no-warmup' -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Logs 'llama-server.out.log') -RedirectStandardError (Join-Path $Logs 'llama-server.err.log') | Out-Null
-        if (Wait-Http 'http://127.0.0.1:11434/health' 120 'llama-server') { Write-Host '本地大模型已启动' }
+    Write-Host '[SKIP] 未找到 12_auto_select_backend.ps1，按原有流程启动' -ForegroundColor Yellow
+    if (Test-Port 11434) {
+        Write-Host '本地大模型已在运行'
     } else {
-        Write-Host '[SKIP] 未找到本地 llama-server，AI 生成按 ai-service\.env 的 LLM 配置执行（未配置 Key 则走抽取式）' -ForegroundColor Yellow
+        $llamaExe = Join-Path $Root '.runtime\llm\llama-cpu\llama-server.exe'
+        $llamaModel = Join-Path $Root '.runtime\llm\models\qwen2.5-3b-instruct-q4_k_m.gguf'
+        if ((Test-Path $llamaExe) -and (Test-Path $llamaModel)) {
+            Start-Process -FilePath $llamaExe -ArgumentList '-m', "`"$llamaModel`"", '--host', '127.0.0.1', '--port', '11434', '-c', '4096', '-t', '8', '--no-warmup' -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Logs 'llama-server.out.log') -RedirectStandardError (Join-Path $Logs 'llama-server.err.log') | Out-Null
+            if (Wait-Http 'http://127.0.0.1:11434/health' 120 'llama-server') { Write-Host '本地大模型已启动' }
+        } else {
+            Write-Host '[SKIP] 未找到本地 llama-server，AI 生成按 ai-service\.env 的 LLM 配置执行（未配置 Key 则走抽取式）' -ForegroundColor Yellow
+        }
     }
 }
 
@@ -244,7 +262,9 @@ if (Test-Port 8000) {
 } else {
     $env:HF_ENDPOINT = 'https://hf-mirror.com'
     $m3eCache = Join-Path $env:USERPROFILE '.cache\huggingface\hub\models--moka-ai--m3e-base\snapshots'
-    if (Test-Path $m3eCache) {
+    $whisperCache = Join-Path $Root 'ai-service\models\whisper\models--Systran--faster-whisper-base\snapshots'
+    # 仅当 Embedding 与 ASR 模型均已缓存时才开启离线模式；否则允许通过 hf-mirror 拉取缺失模型
+    if ((Test-Path $m3eCache) -and (Test-Path $whisperCache)) {
         $env:HF_HUB_OFFLINE = '1'
     } else {
         $env:HF_HUB_OFFLINE = '0'

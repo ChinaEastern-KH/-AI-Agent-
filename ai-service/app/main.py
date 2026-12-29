@@ -270,7 +270,7 @@ def ask_stream(req: AskRequest):
     question = req.question.strip()
 
     def sse(obj: Dict[str, Any]) -> str:
-        return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
+        return f"data: {json.dumps(obj, ensure_ascii=False, default=str)}\n\n"
 
     def event_stream():
         try:

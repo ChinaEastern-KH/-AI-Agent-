@@ -19,17 +19,29 @@ import java.util.Map;
 public class AiGateway {
 
     private final RestClient client;
+    private final RestClient extractClient;
     private final String baseUrl;
 
     public AiGateway(RestClient.Builder builder,
                      @Value("${app.ai.base-url:http://127.0.0.1:8000}") String baseUrl,
-                     @Value("${app.ai.timeout-ms:60000}") int timeoutMs) {
+                     @Value("${app.ai.timeout-ms:60000}") int timeoutMs,
+                     @Value("${app.ai.extract-timeout-ms:900000}") int extractTimeoutMs) {
         this.baseUrl = baseUrl;
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(3000);
         factory.setReadTimeout(timeoutMs);
         // 多租户：每次调用 AI 服务时把当前租户写入请求头，AI 服务按租户读取知识库/设备/图谱
         this.client = builder.baseUrl(baseUrl).requestFactory(factory)
+                .requestInterceptor((request, body, execution) -> {
+                    request.getHeaders().set("X-Tenant-Id", String.valueOf(TenantContext.get()));
+                    return execution.execute(request, body);
+                })
+                .build();
+        // 三元组抽取需逐批调用 LLM（本地 3B 模型耗时可达数分钟），单独放宽读超时，避免默认 180s 超时
+        SimpleClientHttpRequestFactory extractFactory = new SimpleClientHttpRequestFactory();
+        extractFactory.setConnectTimeout(3000);
+        extractFactory.setReadTimeout(extractTimeoutMs);
+        this.extractClient = builder.clone().baseUrl(baseUrl).requestFactory(extractFactory)
                 .requestInterceptor((request, body, execution) -> {
                     request.getHeaders().set("X-Tenant-Id", String.valueOf(TenantContext.get()));
                     return execution.execute(request, body);
@@ -179,7 +191,7 @@ public class AiGateway {
     @SuppressWarnings("unchecked")
     public Map<String, Object> graphExtract() {
         try {
-            return client.post().uri("/ai/graph/extract").retrieve().body(Map.class);
+            return extractClient.post().uri("/ai/graph/extract").retrieve().body(Map.class);
         } catch (Exception e) {
             throw unavailable(e);
         }

@@ -11,7 +11,7 @@
 #   - OOM 时：cutoff_len 1024->768，gradient_accumulation_steps 8->16，lora_rank 16->8。
 # ============================================================
 ### model
-model_name_or_path: Qwen/Qwen2.5-3B-Instruct
+model_name_or_path: models/Qwen2.5-3B-Instruct
 trust_remote_code: true
 
 ### method
@@ -28,7 +28,7 @@ gradient_checkpointing: true
 
 ### dataset
 dataset: aiops_sft
-val_dataset: aiops_val
+eval_dataset: aiops_val
 dataset_dir: data
 template: qwen
 cutoff_len: 1024

@@ -5,7 +5,7 @@
 #   - export_device: cpu 避免 8GB 显存加载 3B bf16 时 OOM（需要约 10~12GB 内存，耗时 1~2 分钟）；
 #   - 若机器内存 ≥16GB 也可改 auto（优先 GPU）。
 # ============================================================
-model_name_or_path: Qwen/Qwen2.5-3B-Instruct
+model_name_or_path: models/Qwen2.5-3B-Instruct
 adapter_name_or_path: saves/qwen3b-aiops-qlora
 template: qwen
 finetuning_type: lora

@@ -2,7 +2,7 @@
 
 > 日期：2026-12-29
 > 目标：补齐开题承诺中的「自主调教本地大模型」——用项目自有运维知识构造 SFT 数据集，在 RTX 4070 Laptop（8GB 显存）上用 QLoRA 微调 Qwen2.5-3B-Instruct，再经 GGUF 量化部署回 `ai-service`，用统一 20 题评测与抽取式、DeepSeek、原版本地 3B 做四列对比。
-> 状态说明：截至本机（AMD 集显、无 NVIDIA GPU、DeepSeek API 余额不足 402）已完成**数据构造、全部配置与脚本、评测接入、文档**；**训练、转换、量化、在线推理与 20 题实测需在 4070 机器执行后填入第 6 节占位数据**。所有数字区分「已实测」与「待实测」，不预填未跑出的结果。
+> 状态说明：**2026-12-29 已在 RTX 4070 Laptop（8GB 显存，Windows 11 + CUDA 12.8）上完成端到端实测**：QLoRA 4bit 训练 → LoRA 合并 → GGUF F16 → Q4_K_M → llama-server 本地部署 → `ai-service/.env` 切换 → `tuned3b` 20 题评测；第 6 节已回填全部实测数据（训练 30 分 42 秒 / 152 步、最优 eval_loss 0.001475；20 题要点命中 45.6%、四段 4.0/4、正文内联引用 20/20、边界拒答 2/2、平均 32.37 s/题）。前期在无 NVIDIA GPU 的旧机上完成的数据构造、配置、脚本与文档记录保留在 5.1。
 
 ---
 
@@ -12,6 +12,9 @@
 - 已经完成一套**在 8GB 显存上可执行**的 4070 调教流水线：QLoRA 4bit 训练配置 → LoRA 合并导出 → GGUF F16 → Q4_K_M → llama-server（:11434）→ 切 `.env` 重启 AI → `tuned3b` 20 题评测 → 一键切回原环境。
 - 原计划用 DeepSeek 批量合成更高多样性的数据，但本机 DeepSeek API 实测返回 **402 Payment Required（余额不足）**；脚本按 `--mode auto` 自动回退到纯本地规则构造（`--mode rule`），零 API 费用、可复现。后续充值后可直接 `--mode llm` 升级数据集，其余流程不变。
 - 本机已实测：数据集生成成功、9 个 PowerShell 脚本全部通过语法解析、2 份 YAML 通过解析、`eval_retrieval.py` 已接入 `tuned3b` 且旧 label 评分不报错；本机服务全栈正常（AI `/health` ok、400 项 `full_test.py` 此前通过）。
+- **2026-12-29 4070 实机结果**：完成 4bit QLoRA 训练（297 train + 32 val，4 epochs，152 步，30 分 42 秒，无 OOM，最优 checkpoint-152，eval_loss 0.001475），合并导出 5896.9MB、GGUF F16 5892.1MB、Q4_K_M 1840.5MB，并成功用 llama-server 本地部署、切换 `/ai/ask` 走 `aiops-qwen3b-local`。
+- **20 题 `tuned3b` 实测（与旧基线同口径）**：要点 token 命中率 **45.6%**（7/18 全要点）、四段结构 **4.0/4**、正文内联引用 **20/20（平均 7.85 处）**、边界拒答 **2/2**、平均耗时 **32.37 s/题**（CPU 8 线程）。对比原版 3B（78.3%、14/18、4.0、4/20、1/2、49.93 s）：**格式、内联引用与边界拒答明显提升，但事实要点召回下降**。
+- **原因判断（如实记录）**：当前 SFT 数据为 `--mode rule` 规则构造，答案短且模板化（train 答案平均 226.8 字、最长 448 字），4 epochs 后 eval_loss 已降到 0.001475，模型把「四段式 + [1] 引用 + 拒答」格式学得很稳，却学不到评测题需要的具体参数/规程细节（答案平均仅 300.2 字，原版 3B 为 564.1 字）。下一轮优先用 `--mode llm`（DeepSeek 余额恢复后）生成更详细、更多样的答案重新训练，并降低过拟合；当前版本适合作为「格式对齐 + 拒答」的对照实验，事实问答仍以 DeepSeek/抽取式兜底。
 
 ---
 
@@ -115,33 +118,34 @@ LLM 模式仍会经过同一套结构/防幻觉/去重校验；生成后 `datase
 
 | 超参 | 值 |
 |---|---|
-| 基座模型 | `Qwen/Qwen2.5-3B-Instruct`（`trust_remote_code: true`） |
+| 基座模型 | `models/Qwen2.5-3B-Instruct`（本地相对路径，ModelScope 下载的 Qwen2.5-3B-Instruct 权重，等价 `Qwen/Qwen2.5-3B-Instruct`；`trust_remote_code: true`） |
 | 阶段 / 方法 | `stage: sft`，`finetuning_type: lora`，`quantization_bit: 4`（bitsandbytes QLoRA） |
 | LoRA | `rank 16 / alpha 32 / dropout 0.05`；target = `q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj` |
 | 模板 | `qwen`（Qwen2.5 对话模板） |
-| 序列长度 | `cutoff_len: 1024`（生产提示实测最长样本约 700 字，覆盖有余量） |
+| 序列长度 | `cutoff_len: 1024`（实测数据集最长样本 917 tokens：train 最长 914 / val 最长 917，全部覆盖） |
 | 批大小 | `per_device_train_batch_size: 1`，`gradient_accumulation_steps: 8`（等效 batch 8） |
 | 优化 | `lr 1e-4`，`cosine`，`warmup_ratio 0.1`，`weight_decay 0.0`，`max_grad_norm 1.0` |
-| 轮数 | `num_train_epochs: 4`（297 条 train → 约 37 步/epoch，共约 150 步） |
+| 轮数 | `num_train_epochs: 4`（297 条 train、batch 1×累积 8 → 38 步/epoch，共 152 步） |
 | 精度 | `bf16: true`，梯度检查点开；4070 支持 bf16 |
-| 验证/保存 | 逐 epoch 在 `val.json` 上评估 `eval_loss`，`save_strategy: epoch`，`load_best_model_at_end: true`（取验证 loss 最低的 checkpoint） |
-| 输出 | `saves/qwen3b-aiops-qlora/`，日志 `saves/train_4070.log` |
+| 验证/保存 | 逐 epoch 在 `val.json`（`eval_dataset: aiops_val`；LLaMA-Factory 0.9.5 不识别旧键名 `val_dataset`，已修正）上评估 `eval_loss`，`save_strategy: epoch`，`load_best_model_at_end: true`（取验证 loss 最低的 checkpoint） |
+| 输出 | `saves/qwen3b-aiops-qlora/`，日志 `saves/train_4070.log`；可训练参数 29,933,568 / 3,115,872,256（0.9607%） |
 
 `configs/qwen3b_export.yaml`：读取 `saves/qwen3b-aiops-qlora`，`export_device: cpu`（避免 8GB 显存加载 3B bf16 时 OOM，需要约 10~12GB 系统内存），`export_size: 2` GB 分片，输出 `models/aiops-qwen3b-merged/`。
 
-### 3.2 预期资源与耗时（4070 Laptop 8GB，4bit QLoRA）
+### 3.2 实际资源与耗时（RTX 4070 Laptop 8GB，2026-12-29 实测）
 
-| 阶段 | 显存/内存 | 预计耗时 | 备注 |
+| 阶段 | 实测资源 | 实测耗时 | 备注 |
 |---|---|---|---|
-| 首次下载基座 | — | 视网络 | 约 6GB 权重；国内可设 `HF_ENDPOINT=https://hf-mirror.com` 或提前 `huggingface-cli download` 后改本地路径 |
-| 01 训练（4 epochs，约 150 步） | GPU 约 5.5~6.5GB | 约 20~40 分钟 | 若 OOM → `cutoff_len 768`、`grad_accum 16`、`rank 8` |
-| 02 合并导出 | 系统内存约 10~12GB | 约 1~2 分钟 | CPU 导出，不占显存 |
-| 03 GGUF F16 转换 | 内存约 8~12GB | 约 2~3 分钟 | 输出约 6GB `.gguf` |
-| 04 Q4_K_M 量化 | CPU/内存 | 约 1~2 分钟 | 输出约 2GB `.gguf` |
-| 05 llama-server 启动 | 内存约 2~3GB（CPU）| 10~40 秒加载 | `-t 8 -c 4096`；CUDA 版 server 可用 `-NgL 99` |
-| 08 20 题评测（CPU 回放） | — | 约 15~25 分钟（50~70s/题） | 若在原 CPU 笔记本评测；在 4070 GPU 上 llama-server 会快很多 |
+| 基座模型下载 | — | 307.9 秒 | ModelScope 下载 `Qwen/Qwen2.5-3B-Instruct` 到 `models/Qwen2.5-3B-Instruct`（两个 safetensors 共 5.75GiB）；本机 Python 直连 HuggingFace 报 `WinError 10061`，改用 ModelScope |
+| 01 训练（4 epochs，152 步） | `nvidia-smi` 总占用 7910~7926MiB / 8188MiB（含桌面约 1.0GB，训练进程增量约 6.9GB） | **30 分 42 秒**（21:12:34–21:43:16；`train_runtime` 1826.95 s，平均约 12.0 s/步） | 一次跑通，无 OOM、未触发降级回退；启动前需关闭占显存游戏（实测《崩坏：星穹铁道》占约 7GB，退出后 free 6969MiB） |
+| 02 合并导出 | 系统内存（CPU 导出） | 约 13 秒 | `models/aiops-qwen3b-merged` 共 5896.9MB（4 个 safetensors 分片 + tokenizer） |
+| 03 GGUF F16 转换 | 系统内存 | 约 17 秒 | `models/aiops-qwen3b-f16.gguf` 5892.1MB |
+| 04 Q4_K_M 量化 | CPU/内存 | 31.24 秒 | `models/aiops-qwen3b-q4_k_m.gguf` 1840.5MB（4.99 BPW） |
+| 05 llama-server 启动 | 常驻内存约 3.3GB（CPU 版） | 约 2.1 秒模型加载完成 | `-t 8 -c 4096 -ngl 0`（CPU llama.cpp 1.2.0-dev）；CUDA 版 server 未构建，`-NgL 99` 未实测 |
+| 06 切换 `.env` + 启动 AI | — | 成功，`/health` 返回 `llm=llm:aiops-qwen3b-local@http://127.0.0.1:11434/v1`、`chunks=37` | 需先确保 `.runtime/venv` 可用（见 5.2 环境说明） |
+| 08 20 题评测（CPU 回放） | — | **10 分 30 秒**（21:56:24–22:06:54），平均 32.37 s/题 | CPU 8 线程、`-ngl 0`；比旧基线 `llama3b` 49.93 s/题快，但设备不同不可直接横比 |
 
-> 以上为同类 3B 4bit QLoRA 在 8GB 级显卡的经验区间，最终以 4070 机器实测日志（loss、显存峰值、耗时）为准。
+> 实测数据来源：`saves/train_4070.log`、`train_results.json`、`eval_results.json`、`trainer_state.json`、`export_merge.log`、`convert_gguf.log`、`quantize_gguf.log`、`eval_tuned3b.log`、`eval_tuned3b_report.txt`。
 
 ### 3.3 部署与切换链路
 
@@ -196,7 +200,11 @@ scripts/eval_retrieval.py gen --label tuned3b  →  score  →  report
 | `ai-service/llm_finetune/README.md` | 4070 操作手册（环境、命令、超参、排错、显存/耗时、评测填表说明） | 已编写 |
 | `scripts/eval_retrieval.py` | 固定 label 列表加入 `tuned3b` | 已修改并实跑 score 确认不报错 |
 | `.gitignore` | 忽略 `llm_finetune/saves/`、`models/`、`data_smoke/` | 已更新 |
-| 本文件 `docs/13-本地大模型LoRA调教实验.md` | 实验设计、数据与配置记录、待填实测表 | 已编写 |
+| 本文件 `docs/13-本地大模型LoRA调教实验.md` | 实验设计、数据与配置记录、实测结果（第 6 节已回填） | 已更新 |
+
+> 2026-12-29 追加：同一份合并权重还导出了 OpenVINO int4 版本并接入 `ai-service`（可选后端，脚本 `09~11`，`ov3b` 20 题结果与对比见 `docs/14-OpenVINO端侧推理后端实测.md`）。
+
+> 4070 机器实测后新增产物（均被 `.gitignore` 忽略，不入库）：`.runtime\llm-venv`（训练 venv：torch 2.8.0+cu128 / LLaMA-Factory 0.9.5 / bitsandbytes 0.51.0 / transformers 5.6.0 / peft 0.18.1）、`.runtime\wheels\`（torch 等离线 wheel 缓存）、`ai-service\llm_finetune\models\Qwen2.5-3B-Instruct\`（ModelScope 基座）、`models\aiops-qwen3b-merged\`、`models\aiops-qwen3b-f16.gguf`、`models\aiops-qwen3b-q4_k_m.gguf`、`saves\qwen3b-aiops-qlora\`（含 checkpoint-114/152、adapter、trainer_log）、`.runtime\eval_gen_tuned3b.json`、`.runtime\eval_scores.json`、`.runtime\logs\eval_tuned3b*.log/txt`。
 
 ---
 
@@ -222,7 +230,7 @@ scripts/eval_retrieval.py gen --label tuned3b  →  score  →  report
 
 ## 5. 在本机与 4070 机器上的执行记录
 
-### 5.1 本机已完成并验证（2026-12-29）
+### 5.1 旧机前期准备（2026-12-29，已完成并保留记录）
 
 - 环境确认：本机 GPU 为 AMD Radeon 集显（512MB），无 NVIDIA/CUDA，因此本机无法训练；`.runtime` 无 llama.cpp / GGUF 权重；
 - DeepSeek API 探测：`.env` 中 `LLM_API_KEY` 请求返回 **402 Payment Required（Insufficient Balance）**；`build_sft_dataset.py --smoke` 失败后改为 `--mode auto` 自动回退规则模式（并支持显式 `--mode rule|llm`）；
@@ -232,44 +240,77 @@ scripts/eval_retrieval.py gen --label tuned3b  →  score  →  report
 - 旧服务仍运行正常：`/health` 显示 `hashing-384d`、`GRAPH_ENABLED=true`、`lora.enabled=false`；
 - 注意：本机 `.env` 仍保持 DeepSeek 配置，没有切换到本地模型（因为没有 llama-server 和微调模型）；06/07 中「杀 8000 进程 → uvicorn 重启 → 轮询 `/health`」分支与 `08_eval_tuned3b.ps1` 的完整链路需在 4070 机器（或已有 llama-server 的环境）实测。
 
-### 5.2 未验证项（如实列出，等待 4070 机器）
+### 5.2 4070 实机执行记录（2026-12-29）
 
-- `01_train.ps1`：LLaMA-Factory 4bit QLoRA 在 Windows + 4070 8GB 上能否一次跑通（bitsandbytes Windows 兼容性存在不确定性，已准备 WSL2 与 1.5B bf16 两条回退）；
-- 实际训练耗时、显存峰值、train_loss / eval_loss 曲线（待填 6.1）；
-- `02~05` 合并/GGUF/量化/启动在 4070 机器上的实际耗时与内存占用；
-- `06/07` 重启 AI 服务的分支（杀 8000 → uvicorn → `/health`）以及 `08_eval_tuned3b.ps1` 在真实 llama-server + 微调模型上的在线切换、`/health` 验证与 20 题 `tuned3b` 评测结果（待填 6.2；`.env` 切换/恢复本身已用 `-NoRestart` 实测哈希一致）；
-- 若改用 GPU 版 llama-server（`-NgL 99`），CPU 回放耗时数字不再适用，需要重新记录。
+**环境**：RTX 4070 Laptop GPU（8188MiB，驱动 596.36，CUDA 13.2）；独立 venv `.runtime\llm-venv`（Python 3.12.8）：`torch 2.8.0+cu128`（`cuda.is_available()=True`）、`transformers 5.6.0`、`peft 0.18.1`、`trl 0.24.0`、`bitsandbytes 0.51.0`、`llamafactory 0.9.5`、`sentencepiece 0.2.3`、`protobuf 7.37.1`、`gguf 0.19.0`；基座 `Qwen2.5-3B-Instruct` 经 ModelScope 下载到 `ai-service\llm_finetune\models\Qwen2.5-3B-Instruct`；llama.cpp 源码克隆到 `.runtime\llm\llama.cpp`，量化/服务使用 `.runtime\llm\llama-cpu\` 的 Windows CPU 版二进制（`llama-server` 1.2.0-dev，build 13661）。训练前检测到《崩坏：星穹铁道》占用约 7GB 显存，退出后空闲 6969MiB 才开始训练。
+
+**实跑顺序与结果**（命令见第 8 节）：
+
+1. `01_train.ps1`：`saves\qwen3b-aiops-qlora\` 生成 `checkpoint-114`、`checkpoint-152` 与根目录适配器（`adapter_model.safetensors` 119.8MB）；4 个 epoch 的 `eval_loss` 为 0.06208 → 0.002831 → 0.001486 → 0.001475，`best_model_checkpoint=checkpoint-152`；`train_loss` 平均 0.1815；`train_runtime=1826.95s`（21:12:34–21:43:16）。
+2. `02_export_merge.ps1`：合并为 `models\aiops-qwen3b-merged`（4 分片，总 5896.9MB），约 13 秒。
+3. `03_convert_gguf.ps1 -PythonExe .runtime\llm-venv\Scripts\python.exe`：`models\aiops-qwen3b-f16.gguf` 5892.1MB，约 17 秒。
+4. `04_quantize_gguf.ps1`：`models\aiops-qwen3b-q4_k_m.gguf` 1840.5MB（Q4_K_M，4.99 BPW），量化 31.24 秒。
+5. `05_start_llama_server.ps1`：llama-server 监听 11434，约 2.1 秒加载模型；`GET /health` 返回 `{"status":"ok"}`。
+6. `06_switch_env_local.ps1`：备份 `.env` → `.env.bak_before_local`，切为 `LLM_MODEL=aiops-qwen3b-local` / `LLM_BASE_URL=http://127.0.0.1:11434/v1` / `LLM_API_KEY=sk-local-llama` / `LLM_TIMEOUT=300`，重启 AI 服务；`GET :8000/health` 返回 `status=ok`、`llm=llm:aiops-qwen3b-local@http://127.0.0.1:11434/v1`、`embedder=sentence-transformers:moka-ai/m3e-base(768d)`、`vector_backend=milvus-lite`、`chunks=37`。
+7. `08_eval_tuned3b.ps1`：20/20 题成功（无 error），`.runtime\eval_gen_tuned3b.json`、`.runtime\eval_scores.json`、`.runtime\logs\eval_tuned3b_report.txt` 已生成；结果见第 6 节。
+
+**执行中修复的工程问题（均已回写仓库）**：
+
+1. `configs\qwen3b_qlora_4070.yaml` 中验证集键名写成 `val_dataset`，LLaMA-Factory 0.9.5 报 `ValueError: Some keys are not used by the HfArgumentParser: ['val_dataset']` → 改为 `eval_dataset: aiops_val`。
+2. `data\train.json` / `val.json` 的 `meta.sourceId` 混合了数字与字符串（如 `31` 与 `"..."`），`datasets` 用 pyarrow 读 JSON 报 `ArrowInvalid: Column(/meta/sourceId) changed from number to string in row 45` → 把全部 `meta` 字段统一转为字符串，并同步修正 `build_sft_dataset.py` 的 `to_record`。
+3. 本机 Windows 用户名为中文（`你爹`），`scripts\start-all.ps1` 原先把 MySQL 的 ASCII 目录联接建在 `%LOCALAPPDATA%\Temp\...` 下，路径仍含中文，`my.ini` 写 ASCII 后变成 `??`，MySQL 无法启动 → 改用 `C:\Users\Public\aiops-mysql-junction-*` 与 `C:\Users\Public\aiops-mysql-home`（纯 ASCII），并已修正 `start-all.ps1`。
+4. 本地 `.runtime\mysql\data` 缺少 2026-12-24 多租户迁移列（`tenant_id`），`/ai/kb/reindex` 与 `/ai/ask` 均报 `Unknown column 'tenant_id' in 'where clause'` → 先 `mysqldump` 备份到 `.runtime\backup_before_migration.sql`，再执行 `sql\migration_20261224_multi_tenant.sql`。
+5. 首次 `/ai/ask` 报 `Form data requires "python-multipart"` → 用 `.runtime\venv`（以 `D:\program files\python\python.exe` 为基座加 `--system-site-packages` 创建，复用已有 fastapi/sentence-transformers/pymilvus/neo4j 等）安装 `python-multipart 0.0.37`，并已补入 `ai-service\requirements.txt`；随后 `POST /ai/kb/reindex` 恢复 8 篇文档 / 37 切片（11.4 秒）。
+6. 本机未安装 `.runtime\tools\mysql-*` 便携包，MySQL 改用已安装的 `C:\Program Files\MySQL\MySQL Server 8.0`；Milvus Lite DB 目录初始为空集合，通过 `/ai/kb/reindex` 从 MySQL 重新索引恢复。
+
+### 5.3 4070 实测后仍未验证/受限项
+
+- `llama-server` 的 CUDA/GPU 卸载构建（`-NgL 99`）未做，本次推理为 CPU 8 线程（`-ngl 0`）；若做 GPU 推理耗时需另测，不能与本次 CPU 耗时直接比较；
+- 原版 3B `llama3b` 未在 4070 同机重跑，表 6.2 的 49.93 s/题与 78.3% 来自旧机基线（CPU），耗时只作参考；
+- `--mode llm` 的高质量 SFT 数据合成仍因 DeepSeek API 402 余额不足未执行；
+- 微调模型的 GPU 推理速度/显存占用、以及与 7B 级模型的对比未测（本实验只针对 3B + 8GB 显存约束）；
+- 其余遗留项（小程序开发者工具运行、真实物理麦克风等）与本实验无关，见 README 受限项清单。
 
 ---
 
-## 6. 实测结果记录表（待 4070 机器回填）
+## 6. 实测结果记录（2026-12-29，RTX 4070 Laptop 8GB）
 
-### 6.1 训练与转换（运行后从 `saves/train_4070.log` 与脚本输出填入）
+### 6.1 训练与转换实测
 
 | 指标 | 实测值 | 来源 |
 |---|---|---|
-| 训练设备 / 显存峰值 | 待实测（预期 RTX 4070 Laptop 8GB，约 5.5~6.5GB） | `nvidia-smi` / 训练日志 |
-| 训练耗时（4 epochs，约 150 步） | 待实测（预期约 20~40 分钟） | `saves/train_4070.log` |
-| 最终 train_loss / 最优 eval_loss | 待实测 | `saves/train_4070.log` |
-| 最优 checkpoint（epoch） | 待实测 | `load_best_model_at_end` 输出 |
-| 合并导出耗时 / 产物大小 | 待实测（预期约 6GB） | `02_export_merge.ps1` 输出 |
-| GGUF F16 / Q4_K_M 大小 | 待实测（预期约 6GB / 约 2GB） | `03/04` 输出 |
-| 是否触发回退方案（OOM/Windows bitsandbytes/WSL2/1.5B） | 待实测 | 训练记录 |
+| 训练设备 / 显存峰值 | RTX 4070 Laptop GPU 8GB（8188MiB）；训练期 `nvidia-smi` 总占用 7910~7926MiB（含桌面约 1.0GB，训练进程增量约 6.9GB） | `nvidia-smi` / 训练日志 |
+| 训练耗时（4 epochs，152 步） | **30 分 42 秒**（21:12:34–21:43:16；`train_runtime=1826.95s`，平均约 12.0 s/步） | `train_results.json` / `saves/train_4070.log` |
+| 最终 train_loss / 各 epoch eval_loss | 平均 train_loss **0.1815**；eval_loss：0.06208 → 0.002831 → 0.001486 → **0.001475**（epoch 4 最优） | `train_results.json` / `eval_results.json` |
+| 最优 checkpoint（epoch） | `saves/qwen3b-aiops-qlora/checkpoint-152`（epoch 4，`best_model_checkpoint`，已合并进根目录 adapter） | `trainer_state.json` |
+| 可训练参数 | 29,933,568 / 3,115,872,256（0.9607%） | `saves/train_4070.log` |
+| 合并导出耗时 / 产物大小 | 约 **13 秒** / `models/aiops-qwen3b-merged` 共 **5896.9MB**（4 个 safetensors 分片 + tokenizer） | `export_merge.log` / 文件 |
+| GGUF F16 / Q4_K_M 大小 | F16 **5892.1MB**（转换约 17 秒）；Q4_K_M **1840.5MB**（31.24 秒，4.99 BPW） | `convert_gguf.log` / `quantize_gguf.log` |
+| 是否触发回退方案（OOM/Windows bitsandbytes/WSL2/1.5B） | **未触发**；Windows + bitsandbytes 4bit 一次性跑通（训练前需关闭占显存游戏，本机实测《崩坏：星穹铁道》占约 7GB 显存） | 训练记录 |
+| 20 题评测总耗时 | **10 分 30 秒**（21:56:24–22:06:54），平均 32.37 s/题；llama-server CPU 8 线程、`-t 8 -c 4096 -ngl 0` | `eval_tuned3b.log` |
 
-### 6.2 20 题生成对比（与 `docs/08` 同口径；`tuned3b` 待实测）
+### 6.2 20 题生成对比（与 `docs/08` 同口径）
 
 | 指标 | 抽取式 `extractive` | DeepSeek `deepseek` | 原版本地 3B `llama3b` | **微调本地 3B `tuned3b`** |
 |---|---|---|---|---|
-| 要点 token 命中率 `factTokenHit` | 63.0% | 100% | 78.3% | **待实测** |
-| 全要点答全 `fullHitQuestions / answerableQuestions` | —（见 docs/08） | 18/18 | 14/18 | **待实测** |
-| 四段结构均值 `avgSectionCount`（/4） | —（见 docs/08） | 4.0 | 4.0 | **待实测** |
-| 内联引用 `[1]` 题数（/20） | —（见 docs/08） | 20/20 | 4/20 | **待实测** |
-| 边界拒答 `boundaryRejected / boundaryTotal` | —（见 docs/08） | 2/2 | 1/2 | **待实测** |
-| 平均耗时 `avgElapsedMs`（ms） | —（见 docs/08） | 约 2890 | 约 49930 | **待实测** |
-| 运行形态 | 无 LLM | 在线 API | 未微调 3B GGUF | QLoRA 4bit → Q4_K_M GGUF |
+| 要点 token 命中率 `factTokenHit` | 63.0% | 100% | 78.3% | **45.6%** ↓ |
+| 全要点答全 `fullHitQuestions / answerableQuestions` | 6/18 | 18/18 | 14/18 | **7/18** ↓ |
+| 四段结构均值 `avgSectionCount`（/4） | 0.6 | 4.0 | 4.0 | **4.0** = |
+| 内联引用 `[1]` 题数（/20） | 20/20（平均 9.05 处） | 20/20（平均 19.8 处） | 4/20（平均 0.5 处） | **20/20（平均 7.85 处）** ↑ |
+| 边界拒答 `boundaryRejected / boundaryTotal` | 0/2 | 2/2 | 1/2 | **2/2** ↑ |
+| 平均耗时 `avgElapsedMs`（ms） | 593.9 | 2887.9 | 49930.1 | **32371.3** |
+| 平均答案字数（`eval_gen_*.json`） | 840.9 | 786.0 | 564.1 | **300.2** |
+| 运行形态 | 无 LLM | 在线 API | 未微调 3B GGUF（旧机 CPU） | QLoRA 4bit → Q4_K_M GGUF（本机 CPU 8 线程） |
 | 是否有 API 费用 / 是否离线可用 | 免费 / 离线 | 付费 / 需联网 | 免费 / 离线 | 免费 / 离线 |
 
-> 填表时把 `.runtime/eval_scores.json` 的 `tuned3b` 字段与 `.runtime/logs/eval_tuned3b_report.txt` 原文一并存档到 `.runtime/logs/`；若在本机（CPU）评测，在表下补充「评测设备：CPU / 耗时 50~70s 题」；若在 4070 CUDA llama-server 上评测，注明 GPU offload 与线程数。
+> 数据来源：`.runtime\eval_scores.json`（`tuned3b` 字段由 `eval_retrieval.py score` 写入）、`.runtime\eval_gen_tuned3b.json`（20/20 成功、无 error，`generatedAt=2026-12-29 22:06:54`）与 `.runtime\logs\eval_tuned3b_report.txt`；内联引用统计按 `docs/08` 口径排除回答末尾「参考来源」列表。评测设备为 RTX 4070 Laptop 的 CPU（8 线程，`-ngl 0`），旧基线 `llama3b` 来自旧机 CPU（49.93 s/题），两者耗时不同机、只作参考；`tuned3b` 与旧基线使用同一 `/ai/ask` 入口、同一 37 切片 Milvus Lite 知识库、同一 prompt 与评分脚本。
+
+### 6.3 `tuned3b` 失分明细与原因分析
+
+- 7 道全要点答全：E01、E02、E03、E05、E12、E13、E18；11 道未全要点：E04（漏 `SP-002`）、E06（漏 `导轨`/`铁屑`/`润滑油路`）、E07（漏 `润滑`）、E08（漏 `0.05`）、E09（漏 `张紧`）、E10（漏 `80`/`3个月`）、E11（漏 `冷却`/`滤芯`/`46`）、E14（漏 `制冷剂`/`蒸发器`）、E15（漏 `操作工`/`维修工程师`/`7.1`）、E16（`定点`/`定质`/`定量`/`定期`/`定人` 与 `46` 全漏）、E17（漏 `15`/`2小时`）。
+- **提升项**：四段结构 4.0/4；正文内联 `[1]` 从原版 4/20 提到 20/20（平均 7.85 处）；边界题 B01/B02 均明确拒答（2/2，原版 1/2）。
+- **短板**：答案明显变短（平均 300.2 字 vs 原版 564.1 字），规程/参数类细节（五定、7.1 mm/s、2 小时、3 个月、46 等）大量漏答。训练数据为 `--mode rule` 构造，train 答案平均仅 226.8 字（max 448 字）且高度模板化（297/297 都包含四段与 `[1]`），4 epochs 后 eval_loss 降到 0.001475，模型主要学会了模板与引用格式，对具体事实的召回反而不如未微调 3B。
+- **下一步**：(1) DeepSeek 恢复余额后执行 `build_sft_dataset.py --mode llm` 生成 400~900 字、问法更丰富的样本重训；(2) 降低过拟合（如 2 epochs / rank 8 / dropout 0.1）并在独立测试集做模型选择；(3) 在 4070 同机同参数下重跑原版 3B 做公平耗时对比；(4) 当前 `tuned3b` 可保留用于「格式对齐 + 边界拒答」演示，线上事实问答仍可切回 DeepSeek 或 `force_extractive` 抽取式兜底（`.env` 恢复见 `07_switch_env_back.ps1`）。
 
 ---
 
@@ -277,38 +318,47 @@ scripts/eval_retrieval.py gen --label tuned3b  →  score  →  report
 
 | 风险/局限 | 具体表现 | 应对 |
 |---|---|---|
-| Windows 下 bitsandbytes 4bit | 加载时报 DLL 缺失 / 不支持 | 升级 bitsandbytes；转 WSL2 Ubuntu；或 Qwen2.5-1.5B-Instruct bf16 LoRA（去掉 `quantization_bit` 两行） |
-| 4070 Laptop 8GB 显存 OOM | 训练中途 CUDA OOM | `cutoff_len 768`、`gradient_accumulation_steps 16`、`lora_rank 8`；关闭后台占显存程序 |
-| 规则数据多样性有限 | 329 条、模板化问法，可能导致回答略模板化 | 先训练一版验证；DeepSeek 充值后 `--mode llm` 生成更自然多样数据重训；评测用事实要点+结构指标，不追求文风 |
-| 数据量小（297 train） | 过拟合风险 | 逐 epoch 在独立 val 上选 `eval_loss` 最低 checkpoint；训练 4 epochs；可观察 train/val loss 差距 |
-| 训练/推理同机对比设备差异 | 4070 GPU server 推理耗时会远低于旧 CPU 基线 | 同时报告设备与参数；需要公平耗比时在 4070 上用 CUDA server 重跑原版 `llama3b` |
-| 本地模型仍可能答非所问 | 3B 容量有限，复杂多跳问题不如 DeepSeek | 保留抽取式回退与 `force_extractive` 开关；文档如实记录短板，不夸大 |
+| Windows 下 bitsandbytes 4bit | 加载时报 DLL 缺失 / 不支持（本次未发生） | **已在 RTX 4070 Laptop + Windows 11 实测通过**；其他机器若失败可升级 bitsandbytes；转 WSL2 Ubuntu；或 Qwen2.5-1.5B-Instruct bf16 LoRA（去掉 `quantization_bit` 两行） |
+| 4070 Laptop 8GB 显存不足 / 被桌面占用 | 训练中途 CUDA OOM 或显存被游戏占满无法启动 | 实测训练占用约 6.9GB（`nvidia-smi` 总占用 7910~7926MiB），启动前关闭占显存游戏/应用；若 OOM 可降 `cutoff_len 768`、`gradient_accumulation_steps 16`、`lora_rank 8` |
+| 规则数据多样性与答案长度有限（**已实测暴露**） | 329 条 rule 答案平均 226.8 字，模型学会四段/引用/拒答但要点命中 45.6% 低于原版 78.3%，答案平均仅 300.2 字 | DeepSeek 充值后 `--mode llm` 生成 400~900 字更详细多样的答案重训；或在 rule 答案中补全原文参数/规程细节；事实问答用 DeepSeek/抽取式兜底 |
+| 数据量小（297 train）与过拟合 | 4 epochs 后 eval_loss 0.001475、train_loss 平均 0.1815，训练分布内拟合很好但跨问法泛化下降 | 降低 epochs（2~3）/ rank 8 / dropout 0.1，按独立验证或小测试集选 checkpoint；当前按 `eval_loss` 选出的 checkpoint-152 已如实记录其外推短板 |
+| 训练/推理同机对比设备差异 | 旧基线 `llama3b` 49.93 s/题、本次 `tuned3b` 32.37 s/题均在不同机器 CPU 上测得 | 同时报告设备与参数；需公平耗时对比时在 4070 上用相同 llama-server 参数重跑原版 `llama3b` |
+| 本地模型仍可能答非所问 | 3B 容量有限，复杂多跳/规程细节不如 DeepSeek；本次 tuned3b 事实召回低于原版 | 保留抽取式回退与 `force_extractive` 开关；当前 `.env` 指向本地模型便于离线演示，需要高质量回答时用 `07_switch_env_back.ps1` 切回 DeepSeek；文档如实记录短板不夸大 |
 | GGUF 转换依赖 | llama.cpp 的 convert 脚本需 transformers/torch/sentencepiece/protobuf | 在训练环境 Python 安装并 `-PythonExe` 指定；或直接用 LLaMA-Factory 导出及 llama.cpp 发行版 |
 | 切换 `.env` 后忘了切回 | 演示/后续测试继续走本地模型很慢 | `07_switch_env_back.ps1` 一键恢复并重启；或直接覆盖 `.env.bak_deepseek` |
 
 ---
 
-## 8. 复现命令速查（4070 机器）
+## 8. 复现命令速查（4070 机器，2026-12-29 实跑）
+
+前置：RTX 4070 Laptop（或 >=8GB 显存 NVIDIA GPU）、Windows 11；训练 venv `.runtime\llm-venv`（`torch 2.8.0+cu128`、`llamafactory 0.9.5`、`bitsandbytes 0.51.0`、`transformers 5.6.0`）；基座下载到 `ai-service\llm_finetune\models\Qwen2.5-3B-Instruct`；llama.cpp 源码在 `.runtime\llm\llama.cpp`、CPU 工具在 `.runtime\llm\llama-cpu\`；AI 服务 venv `.runtime\venv`（基于本机 Python 3.12 + 系统依赖，需含 `python-multipart`）；MySQL 3307 已启动并完成 `sql\migration_20261224_multi_tenant.sql`；Milvus 索引 37 切片；训练/评测前关闭占显存游戏。
 
 ```powershell
-cd <repo>\ai-service\llm_finetune
-powershell -ExecutionPolicy Bypass -File scripts\00_check_env.ps1
+$Repo = 'E:\PythonProject5\-AI-Agent-'
+$env:Path = "$Repo\.runtime\llm-venv\Scripts;$env:Path"
+$env:PYTHONUTF8 = '1'; $env:PYTHONUNBUFFERED = '1'
+cd "$Repo\ai-service\llm_finetune"
+# （首次）把 06/08 依赖的 AI 服务 venv 建好（复用系统已装 fastapi 等）；若缺失则安装 requirements.txt + python-multipart
+#   & 'D:\program files\python\python.exe' -m venv --system-site-packages "$Repo\.runtime\venv"
 powershell -ExecutionPolicy Bypass -File scripts\01_train.ps1
 powershell -ExecutionPolicy Bypass -File scripts\02_export_merge.ps1
-powershell -ExecutionPolicy Bypass -File scripts\03_convert_gguf.ps1 -LlamaCppDir <llama.cpp源码> -PythonExe <训练环境python>
-powershell -ExecutionPolicy Bypass -File scripts\04_quantize_gguf.ps1 -LlamaBinDir <llama.cpp win 发行版目录>
+powershell -ExecutionPolicy Bypass -File scripts\03_convert_gguf.ps1 -PythonExe "$Repo\.runtime\llm-venv\Scripts\python.exe"
+powershell -ExecutionPolicy Bypass -File scripts\04_quantize_gguf.ps1
 powershell -ExecutionPolicy Bypass -File scripts\05_start_llama_server.ps1
 powershell -ExecutionPolicy Bypass -File scripts\06_switch_env_local.ps1
 powershell -ExecutionPolicy Bypass -File scripts\08_eval_tuned3b.ps1
+# 需要切回 DeepSeek/原 .env 时：
 powershell -ExecutionPolicy Bypass -File scripts\07_switch_env_back.ps1
 ```
 
-数据重新生成（可选，本机已生成 329 条）：
+数据重新生成（可选，当前为 329 条 `rule`，2026-12-29 实跑）：
 ```powershell
 cd <repo>\ai-service
 .\.runtime\venv\Scripts\python.exe -X utf8 llm_finetune\build_sft_dataset.py --mode rule   # 已实跑
-.\.runtime\venv\Scripts\python.exe -X utf8 llm_finetune\build_sft_dataset.py --mode llm    # 需 DeepSeek 余额
+.\.runtime\venv\Scripts\python.exe -X utf8 llm_finetune\build_sft_dataset.py --mode llm    # 需 DeepSeek 余额（当前 402）
 ```
+
+> 实测记录：训练日志 `saves\train_4070.log`、`saves\qwen3b-aiops-qlora\{train_results,eval_results,trainer_state}.json`、`models\aiops-qwen3b-q4_k_m.gguf`（1840.5MB）、`.runtime\eval_gen_tuned3b.json`、`.runtime\eval_scores.json`、`.runtime\logs\eval_tuned3b_report.txt`。若重跑 `06` 报 `python-multipart` 缺失，在 `.runtime\venv` 中 `pip install python-multipart`；若 `reindex`/`ask` 报 `Unknown column 'tenant_id'`，说明数据库需执行 `sql\migration_20261224_multi_tenant.sql`（先备份）。
 
 ---
 
@@ -319,5 +369,5 @@ cd <repo>\ai-service
 | 自主调教本地大模型 | 用项目自有切片/三元组/工单构造 329 条 SFT 数据，在本地 QLoRA 微调 Qwen2.5-3B-Instruct，不依赖在线 API 完成训练与推理（DeepSeek 仅作可选数据合成与对比组） |
 | 本地部署与系统集成 | GGUF Q4_K_M + llama-server（OpenAI 兼容 :11434），`ai-service/.env` 切换后 `/ai/ask` 全链路直接使用 |
 | 有对比、可量化 | 统一 20 题评测脚本固有四列（抽取式 / DeepSeek / 原版 3B / 微调 3B），指标包括要点命中、四段结构、内联引用、边界拒答、耗时 |
-| 可复现、可交接 | 数据与统计脚本、两份配置、9 个 PowerShell 脚本、README 操作手册、本实验记录（含待填表模板）均已入库；`docs/12` 已区分 Embedding LoRA 与 LLM SFT 两类微调 |
-| 实事求是 | DeepSeek 402 回退、本机无 NVIDIA GPU 导致训练未在本机执行、bitsandbytes Windows 兼容性风险与回退方案均如实写明；实测数字待 4070 机器回填 |
+| 可复现、可交接 | 数据与统计脚本、两份配置、9 个 PowerShell 脚本、README 操作手册、本实验记录（含 4070 实测数据与排错记录）均已入库；`docs/12` 已区分 Embedding LoRA 与 LLM SFT 两类微调 |
+| 实事求是 | DeepSeek 402 回退、旧机无 NVIDIA GPU 的历史限制均如实保留；4070 实测结果（包括要点命中 45.6% 低于原版 78.3% 的负向结论与原因分析）如实记录，不夸大、不预填 |

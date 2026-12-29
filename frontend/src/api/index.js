@@ -134,7 +134,7 @@ export const getGraphStats = () => request.get('/ai/graph/stats')
 export const queryGraph = (data) => request.post('/ai/graph/query', data)
 export const rebuildGraph = () => request.post('/ai/graph/rebuild')
 // LLM 自动抽取「故障原因 / 维修方案」三元组 + 查看
-export const extractGraphTriples = () => request.post('/ai/graph/extract', {}, { timeout: 300000 })
+export const extractGraphTriples = () => request.post('/ai/graph/extract', {}, { timeout: 900000 })
 export const getGraphTriples = (fault) => request.get('/ai/graph/triples', { params: fault ? { fault } : {} })
 
 // ---- 语音上报（ASR） ----

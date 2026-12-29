@@ -203,7 +203,7 @@ def _norm(s):
 
 def cmd_score(args):
     out = {}
-    for label in ["deepseek", "extractive", "llama3b", "tuned3b"]:
+    for label in ["deepseek", "extractive", "llama3b", "tuned3b", "ov3b"]:
         gp = RUNTIME / f"eval_gen_{label}.json"
         if not gp.exists():
             continue
@@ -253,7 +253,7 @@ def cmd_report(args):
         for m in MODES:
             s = d["summary"][m]
             print(f"{MODE_LABEL[m]} | {s['hit1Rate']:.1%} | {s['hit3Rate']:.1%} | {s['hit5Rate']:.1%} | {s['recall5']:.3f} | {s['mrr5']:.3f} | {s['avgDurationMs']}")
-    for label in ["deepseek", "extractive", "llama3b", "tuned3b"]:
+    for label in ["deepseek", "extractive", "llama3b", "tuned3b", "ov3b"]:
         gp = RUNTIME / f"eval_gen_{label}.json"
         if gp.exists():
             d = json.loads(gp.read_text(encoding="utf-8"))
