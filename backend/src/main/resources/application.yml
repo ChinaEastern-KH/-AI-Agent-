@@ -50,7 +50,7 @@ app:
     expire-hours: 24
   ai:
     base-url: ${AI_BASE_URL:http://127.0.0.1:8000}
-    timeout-ms: ${AI_TIMEOUT_MS:180000}
+    timeout-ms: ${AI_TIMEOUT_MS:300000}
     extract-timeout-ms: ${AI_EXTRACT_TIMEOUT_MS:900000}
   upload-dir: ${UPLOAD_DIR:./uploads}
   backup:

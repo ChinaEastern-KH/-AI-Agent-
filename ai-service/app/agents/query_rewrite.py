@@ -99,13 +99,13 @@ class QueryRewriteAgent:
             return None
         return text.splitlines()[0].strip().strip("「」\"'")[:200]
 
-    def rewrite(self, question: str, device_id: Optional[int] = None) -> RewriteResult:
+    def rewrite(self, question: str, device_id: Optional[int] = None, use_llm: bool = True) -> RewriteResult:
         question = (question or "").strip()
         device = self.resolve_device(question, device_id)
         filters = self.extract_metric_filters(question)
         intent_params = len(filters) > 0
 
-        rewritten = self.llm_rewrite(question, device)
+        rewritten = self.llm_rewrite(question, device) if use_llm else None
         if not rewritten:
             cleaned = FILLER_PATTERN.sub("", question).strip()
             prefix = ""

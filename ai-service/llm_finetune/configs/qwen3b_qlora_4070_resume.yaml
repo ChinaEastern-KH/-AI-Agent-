@@ -1,0 +1,68 @@
+# ============================================================
+# Qwen2.5-3B-Instruct QLoRA SFT 配置 —— RTX 4070 Laptop 8GB 显存
+# 使用 LLaMA-Factory（在 ai-service/llm_finetune 目录下执行）
+#   llamafactory-cli train configs/qwen3b_qlora_4070.yaml
+# 数据集：data/train.json（ShareGPT，system+human+gpt，对齐生产 RAG 提示格式）
+#         data/val.json  （独立验证集，eval_strategy=epoch 选最优 checkpoint）
+# 说明：
+#   - 4bit QLoRA：3B 基座权重约 2GB(4bit) + 激活/优化器 ~2~3GB，8GB 显存可跑；
+#   - 若 Windows 下 bitsandbytes 4bit 加载失败，请优先在 WSL2/Ubuntu 中运行，
+#     或改用 Qwen2.5-1.5B-Instruct（去掉 quantization_bit、bf16 直接 LoRA）；
+#   - OOM 时：cutoff_len 1024->768，gradient_accumulation_steps 8->16，lora_rank 16->8。
+# ============================================================
+### model
+model_name_or_path: models/Qwen2.5-3B-Instruct
+trust_remote_code: true
+
+### method
+stage: sft
+do_train: true
+finetuning_type: lora
+quantization_bit: 4
+quantization_method: bitsandbytes
+lora_rank: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target: q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj
+gradient_checkpointing: true
+
+### dataset
+dataset: aiops_sft
+eval_dataset: aiops_val
+dataset_dir: data
+template: qwen
+cutoff_len: 800
+max_samples: 100000
+overwrite_cache: true
+preprocessing_num_workers: 2
+
+### output
+output_dir: saves/qwen3b-aiops-qlora
+logging_steps: 5
+save_strategy: steps
+save_steps: 28
+save_total_limit: 2
+plot_loss: true
+overwrite_output_dir: false
+report_to: none
+
+### train
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 8
+learning_rate: 1.0e-4
+num_train_epochs: 3
+lr_scheduler_type: cosine
+warmup_ratio: 0.1
+weight_decay: 0.0
+bf16: true
+fp16: false
+max_grad_norm: 1.0
+ddp_timeout: 180000000
+
+### eval
+eval_strategy: steps
+eval_steps: 28
+load_best_model_at_end: true
+metric_for_best_model: eval_loss
+greater_is_better: false

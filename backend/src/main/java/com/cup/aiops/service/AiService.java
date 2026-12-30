@@ -45,6 +45,14 @@ public class AiService {
         String question = req.getQuestion().trim();
         int topK = req.getTopK() == null ? 5 : req.getTopK();
         String cacheKey = askCacheKey(question, req.getDeviceId());
+        boolean isAdmin = AuthContext.get() != null && AuthContext.get().hasRole("ADMIN");
+        // 先校验会话归属再调用大模型：避免越权请求消耗一次完整的 LLM 推理
+        if (req.getConversationId() != null) {
+            AiConversation conv = requireConversation(req.getConversationId());
+            if (!conv.getUserId().equals(uid) && !isAdmin) {
+                throw new BusinessException(403, "无权在该会话中提问");
+            }
+        }
 
         Map<String, Object> aiResp = null;
         boolean cached = false;
@@ -58,7 +66,7 @@ public class AiService {
             log.warn("读取 AI 缓存失败：{}", e.getMessage());
         }
         if (aiResp == null) {
-            aiResp = aiGateway.ask(question, req.getDeviceId(), topK);
+            aiResp = aiGateway.ask(question, req.getDeviceId(), topK, Boolean.TRUE.equals(req.getForceExtractive()));
             try {
                 redisTemplate.opsForValue().set(cacheKey, objectMapper.writeValueAsString(aiResp), Duration.ofMinutes(10));
             } catch (Exception e) {
@@ -66,7 +74,6 @@ public class AiService {
             }
         }
 
-        boolean isAdmin = AuthContext.get() != null && AuthContext.get().hasRole("ADMIN");
         Map<String, Object> saved = persistExchange(uid, isAdmin, question, req.getConversationId(), aiResp, cached);
         Map<String, Object> result = new LinkedHashMap<>(aiResp);
         result.put("citations", aiResp.getOrDefault("citations", new ArrayList<>()));
@@ -204,7 +211,7 @@ public class AiService {
         Map<String, Object> doneData = null;
         java.net.HttpURLConnection conn = null;
         try {
-            conn = aiGateway.openAskStream(body, 180000);
+            conn = aiGateway.openAskStream(body, 300000);
             try (java.io.BufferedReader reader = new java.io.BufferedReader(
                     new java.io.InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
@@ -249,7 +256,7 @@ public class AiService {
             aiResp.remove("type");
         } else {
             // 流式中断/空结果兜底：回退非流式调用，仍按流式事件格式返回，保证前端不丢消息
-            aiResp = aiGateway.ask(question, req.getDeviceId(), topK);
+            aiResp = aiGateway.ask(question, req.getDeviceId(), topK, Boolean.TRUE.equals(req.getForceExtractive()));
             String answer = String.valueOf(aiResp.getOrDefault("answer", ""));
             Map<String, Object> meta = new LinkedHashMap<>(aiResp);
             meta.remove("answer");

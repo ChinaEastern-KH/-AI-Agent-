@@ -239,7 +239,7 @@ def ask(req: AskRequest):
     start = time.perf_counter()
     top_k = req.top_k or settings.default_top_k
     question = req.question.strip()
-    rewrite = query_rewrite_agent.rewrite(question, req.device_id)
+    rewrite = query_rewrite_agent.rewrite(question, req.device_id, use_llm=not req.force_extractive)
     retrieval = hybrid_retrieval_agent.retrieve(rewrite, top_k)
     if req.force_extractive:
         generation = generation_agent.generate_extractive(question, retrieval)
@@ -274,7 +274,7 @@ def ask_stream(req: AskRequest):
 
     def event_stream():
         try:
-            rewrite = query_rewrite_agent.rewrite(question, req.device_id)
+            rewrite = query_rewrite_agent.rewrite(question, req.device_id, use_llm=not req.force_extractive)
             retrieval = hybrid_retrieval_agent.retrieve(rewrite, top_k)
             citations = _build_citations(retrieval.chunks)
             llm = get_llm()

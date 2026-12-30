@@ -94,11 +94,12 @@ public class AiGateway {
     }
 
     @SuppressWarnings("unchecked")
-    public Map<String, Object> ask(String question, Long deviceId, int topK) {
+    public Map<String, Object> ask(String question, Long deviceId, int topK, boolean forceExtractive) {
         Map<String, Object> body = new HashMap<>();
         body.put("question", question);
         body.put("device_id", deviceId);
         body.put("top_k", topK);
+        body.put("force_extractive", forceExtractive);
         try {
             return client.post().uri("/ai/ask").body(body).retrieve().body(Map.class);
         } catch (Exception e) {

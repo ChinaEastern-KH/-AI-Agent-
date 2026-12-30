@@ -122,7 +122,8 @@ if (Test-Port 3307) {
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
     $asciiHome = Get-AsciiJunction 'home' $MysqlHome
     $asciiData = Get-AsciiJunction 'data' $dataDir
-    $tmpDir = Join-Path (if ($env:PUBLIC) { $env:PUBLIC } else { 'C:\Users\Public' }) 'aiops-mysql-home'
+    $publicRootDir = if ($env:PUBLIC) { $env:PUBLIC } else { 'C:\Users\Public' }
+    $tmpDir = Join-Path $publicRootDir 'aiops-mysql-home'
     New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
     $iniPath = Join-Path $tmpDir 'my.ini'
     $ini = @(
