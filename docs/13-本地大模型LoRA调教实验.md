@@ -179,7 +179,7 @@ scripts/eval_retrieval.py gen --label tuned3b  →  score  →  report
         │ 07_switch_env_back.ps1（恢复原 .env，重启 AI）
 ```
 
-切换成功的判定：`GET http://127.0.0.1:8000/health` 的 `llm` 字段显示 `aiops-qwen3b-local @ http://127.0.0.1:11434/v1`。`07_switch_env_back.ps1` 恢复 `.env.bak_before_local` 后健康检查回到 DeepSeek/原配置。
+切换成功的判定：`GET http://127.0.0.1:8000/health` 的 `llm` 字段显示 `aiops-qwen3b-local @ http://127.0.0.1:11434/v1`。`07_switch_env_back.ps1` 恢复 `.env.bak_before_local` 后健康检查回到 DeepSeek/原配置。（以上为 2026-12-29 首次调教时的历史流程；2026-12-31 全本地化后 `.env.bak_before_local` 已删除、`07` 改为兼容别名，以 §10.5 为准。）
 
 ### 3.4 工程资产清单（全部已写入仓库）
 
@@ -320,12 +320,12 @@ scripts/eval_retrieval.py gen --label tuned3b  →  score  →  report
 |---|---|---|
 | Windows 下 bitsandbytes 4bit | 加载时报 DLL 缺失 / 不支持（本次未发生） | **已在 RTX 4070 Laptop + Windows 11 实测通过**；其他机器若失败可升级 bitsandbytes；转 WSL2 Ubuntu；或 Qwen2.5-1.5B-Instruct bf16 LoRA（去掉 `quantization_bit` 两行） |
 | 4070 Laptop 8GB 显存不足 / 被桌面占用 | 训练中途 CUDA OOM 或显存被游戏占满无法启动 | 实测训练占用约 6.9GB（`nvidia-smi` 总占用 7910~7926MiB），启动前关闭占显存游戏/应用；若 OOM 可降 `cutoff_len 768`、`gradient_accumulation_steps 16`、`lora_rank 8` |
-| 规则数据多样性与答案长度有限（**已实测暴露**） | 329 条 rule 答案平均 226.8 字，模型学会四段/引用/拒答但要点命中 45.6% 低于原版 78.3%，答案平均仅 300.2 字 | DeepSeek 充值后 `--mode llm` 生成 400~900 字更详细多样的答案重训；或在 rule 答案中补全原文参数/规程细节；事实问答用 DeepSeek/抽取式兜底 |
+| 规则数据多样性与答案长度有限（**已实测暴露**） | 329 条 rule 答案平均 226.8 字，模型学会四段/引用/拒答但要点命中 45.6% 低于原版 78.3%，答案平均仅 300.2 字 | 全本地化后不再用云端 `--mode llm`；改用 r3 拒答补训 + 工厂开源数据扩充（见 §10.5/`docs/16`）；事实问答可用 `force_extractive` 抽取式兜底 |
 | 数据量小（297 train）与过拟合 | 4 epochs 后 eval_loss 0.001475、train_loss 平均 0.1815，训练分布内拟合很好但跨问法泛化下降 | 降低 epochs（2~3）/ rank 8 / dropout 0.1，按独立验证或小测试集选 checkpoint；当前按 `eval_loss` 选出的 checkpoint-152 已如实记录其外推短板 |
 | 训练/推理同机对比设备差异 | 旧基线 `llama3b` 49.93 s/题、本次 `tuned3b` 32.37 s/题均在不同机器 CPU 上测得 | 同时报告设备与参数；需公平耗时对比时在 4070 上用相同 llama-server 参数重跑原版 `llama3b` |
-| 本地模型仍可能答非所问 | 3B 容量有限，复杂多跳/规程细节不如 DeepSeek；本次 tuned3b 事实召回低于原版 | 保留抽取式回退与 `force_extractive` 开关；当前 `.env` 指向本地模型便于离线演示，需要高质量回答时用 `07_switch_env_back.ps1` 切回 DeepSeek；文档如实记录短板不夸大 |
+| 本地模型仍可能答非所问 | 3B 容量有限，复杂多跳/规程细节不如更大模型；本次 tuned3b 事实召回低于原版 | 保留抽取式回退与 `force_extractive` 开关；全本地化后运行期只用本地模型/抽取式，不接云端；文档如实记录短板不夸大 |
 | GGUF 转换依赖 | llama.cpp 的 convert 脚本需 transformers/torch/sentencepiece/protobuf | 在训练环境 Python 安装并 `-PythonExe` 指定；或直接用 LLaMA-Factory 导出及 llama.cpp 发行版 |
-| 切换 `.env` 后忘了切回 | 演示/后续测试继续走本地模型很慢 | `07_switch_env_back.ps1` 一键恢复并重启；或直接覆盖 `.env.bak_deepseek` |
+| 后端选错（llama / OpenVINO） | 演示若想切后端却仍跑原后端 | `12_auto_select_backend.ps1` 自动探测；`10_switch_env_openvino.ps1` / `11_switch_env_llama.ps1` 手动切换并重启 AI；`07` 为 11 的兼容别名 |
 
 ---
 
@@ -347,7 +347,7 @@ powershell -ExecutionPolicy Bypass -File scripts\04_quantize_gguf.ps1
 powershell -ExecutionPolicy Bypass -File scripts\05_start_llama_server.ps1
 powershell -ExecutionPolicy Bypass -File scripts\06_switch_env_local.ps1
 powershell -ExecutionPolicy Bypass -File scripts\08_eval_tuned3b.ps1
-# 需要切回 DeepSeek/原 .env 时：
+# 切回本地 llama.cpp（等价 11_switch_env_llama.ps1；全本地化后不再切回云端）：
 powershell -ExecutionPolicy Bypass -File scripts\07_switch_env_back.ps1
 ```
 
@@ -412,3 +412,11 @@ cd <repo>\ai-service
 - Windows PowerShell 5.1 以 GBK 读无 BOM 的 UTF-8 脚本 → 中文注释乱码破坏字符串终止符；新增脚本统一加 UTF-8 BOM。
 - `Start-Process -Wait` 在重定向 stdout 时会因孙进程（uvicorn）持有管道写端而永久挂起；`13_reeval_both_backends.ps1` 改为 detached 启动 + 轮询 `/health` 的 llm 字段确认切换。
 - `eval_retrieval.py gen` 客户端读超时 240s 小于反思双次生成最坏耗时 → 调整为 420s（与后端 `AI_TIMEOUT_MS` 对齐）；ov3b E01 据此单独重跑并入。
+
+### 10.5 拒答补训（r3）脚本与运行全本地化（2026-12-31 准备，训练待在 4070 机器执行）
+
+- **数据**：新增 `ai-service/llm_finetune/build_refusal_samples.py`（纯本地规则、无任何云端调用、seed 42），在既有 493 条（data/）上追加 **65 条拒答样本** → `data_r3/` 共 **558 条**（train 504 / val 54；新增构成：设备台账/采购/维保属性类 52、公司级统计 4、域外问题 9）。仍沿用生产 `SYSTEM_PROMPT` 与 `build_rag_user_input` 格式、四段式拒答答案（4 种模板，均含「未记载 / 未提及 / 不包含 / 无法判断 / 不属于…」等标准拒答词）；部分样本带 2 条知识片段（模拟 top_k=5 多片段上下文）；与 20 题评测集 Jaccard≥0.65 的候选 **0 条**（零泄漏），样本间重复剔除 2 条。原 `data/` 不动；`data_r3/` 另含 `dataset_stats.json`、`refusal_samples.json`、`refusal_preview.md`。
+- **训练配置**：`configs/qwen3b_qlora_4070_r3.yaml`——以 r2 合并权重 `models/aiops-qwen3b-merged` 为基座重新训练 LoRA（rank 16 / alpha 32 / 4bit QLoRA / cutoff_len 800 / batch 1×8 / **2 epochs** / **lr 5e-5** / 逐 epoch 验证选优），输出 `saves/qwen3b-aiops-qlora-r3/`；`configs/qwen3b_export_r3.yaml` 合并导出到 `models/aiops-qwen3b-merged-r3`。
+- **一键脚本**：`scripts/14_train_refusal_r3.ps1` = 数据 → 训练 → 合并 → GGUF F16 → Q4_K_M → OpenVINO int4（产物均带 `-r3` 后缀，不覆盖线上 r2，可选 `-SkipData/-SkipTrain/-SkipExport/-SkipGguf/-SkipOv`）；`scripts/15_activate_r3_reeval.ps1` = 先停 11434/11435 → 归档 r2 线上权重到 `models/archive_r2_<时间戳>/`（含 manifest）→ 复制 r3 为线上文件名 → 启动 llama（8 线程）与 OpenVINO（8 线程）→ 调 `13_reeval_both_backends.ps1` 复评（`-SkipEval` 可只激活）。回退：把归档目录内 `aiops-qwen3b-q4_k_m.gguf` 与 `aiops-qwen3b-ov-int4` 移回 `models\` 后重启双后端。
+- **本机验证（33A01，无 NVIDIA GPU）**：数据脚本已实跑（`data_r3/` 558 条，统计见上）；r3/导出 YAML 解析通过；14/15 脚本 PowerShell 语法解析 0 错误；**训练未在本机执行**（需 4070 机器运行 14→15，结果待回填本节）。
+- **全本地化**：`ai-service/.env` / `.env.example` 默认均为本机 llama（`http://127.0.0.1:11434/v1`，`aiops-qwen3b-local`，`LLM_TIMEOUT=300`）；`app/config.py` 默认 `llm_local_only=True`，`.env` 增加 `LLM_LOCAL_ONLY=true`；`app/llm.py` 初始化时校验 `LLM_BASE_URL` 主机名，非 `127.0.0.1 / localhost / ::1` 直接拒绝并回退 `extractive-fallback`（已用 `LLM_BASE_URL=https://api.deepseek.com/v1` 实测：`available=False`，mode 为 `extractive-fallback（LLM_LOCAL_ONLY 拒绝非本机地址）`）；含云端 Key 的旧备份 `.env.bak_before_local` 已删除；`07_switch_env_back.ps1` 改为兼容别名（转调 `11_switch_env_llama.ps1`）；`eval_retrieval.py` 的 `deepseek` label 仅保留历史结果，不再调用。

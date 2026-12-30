@@ -31,14 +31,14 @@
 |---|---|
 | `09_start_ov_server.ps1` | 启动 OpenVINO OpenAI 兼容服务（默认 model=`models\aiops-qwen3b-ov-int4`，CPU 8 线程，端口 11435），等待 `/health` |
 | `10_switch_env_openvino.ps1` | 备份 `.env` → `.env.bak_before_ov`，写入 `LLM_BASE_URL=http://127.0.0.1:11435/v1`、`LLM_MODEL=aiops-qwen3b-ov-int4`、`LLM_API_KEY=sk-local-openvino`、`LLM_TIMEOUT=300`，重启 AI 8000 |
-| `11_switch_env_llama.ps1` | 把 `.env` 切回 llama.cpp（`aiops-qwen3b-local@:11434/v1`），不覆盖原始 DeepSeek 备份 `.env.bak_before_local` |
+| `11_switch_env_llama.ps1` | 把 `.env` 切回 llama.cpp（`aiops-qwen3b-local@:11434/v1`）；全本地化配置（`LLM_LOCAL_ONLY=true`），不再涉及云端备份 |
 | `12_auto_select_backend.ps1` | 自动探测硬件选择后端：NVIDIA GPU → llama.cpp（:11434）、仅 Intel → OpenVINO（:11435）、都无 → llama.cpp；两者都有时 NVIDIA 优先；缺失模型时回退。支持 `-CheckOnly` / `-Backend openvino\|llama` / `-SelfTest`；已接入根目录 `scripts\start-all.ps1` 第 5 步，`stop-all.ps1` 已加入 11435 |
 
 当前状态（2026-12-29 加入自动选择后）：
 - 本机同时有 Intel i9-13900H 与 NVIDIA RTX 4070 Laptop，按自动规则 NVIDIA 优先，`.env` 当前指向 **llama.cpp**：`GET :8000/health` 返回 `status=ok`、`chunks=37`、`llm=llm:aiops-qwen3b-local@http://127.0.0.1:11434/v1`。
 - OpenVINO 服务（`:11435`）与 llama-server（`:11434`）均保持运行；对比演示或仅 Intel 机器用 `-Backend openvino` / `10_switch_env_openvino.ps1` 切换。
 - 自动选择脚本验证：`-SelfTest` 4 条硬件组合 + 手动 openvino 全 PASS；本机自动选 llama、重复运行幂等不重启；`-Backend openvino` 切到 OpenVINO 后再次自动运行成功切回 llama。
-- `.env.bak_before_ov` 保存切 OV 前 llama.cpp 本地配置；`.env.bak_before_local` 保存最初 DeepSeek 配置（`07_switch_env_back.ps1` 恢复）。
+- `.env.bak_before_ov` 保存切 OV 前 llama.cpp 本地配置。最初含云端 Key 的 `.env.bak_before_local` 已在 2026-12-31 全本地化时删除；`07_switch_env_back.ps1` 改为兼容别名（等价 `11_switch_env_llama.ps1`），运行期只允许本机 LLM 地址（`LLM_LOCAL_ONLY=true`，见 `docs/13` §10.5）。
 - 实测 `POST /ai/ask`、`POST /ai/ask/stream` 均成功（流式事件 `meta/delta/done`，无 error）。
 
 ### 流式问答顺带修复

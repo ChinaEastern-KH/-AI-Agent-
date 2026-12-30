@@ -2,7 +2,7 @@
 # 06 把 ai-service\.env 切到本地微调模型（llama-server :11434），并重启 AI 服务
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\06_switch_env_local.ps1
 #       -NoRestart 仅改 .env 不重启 AI
-# 说明：首次切换会把原 .env 备份为 .env.bak_before_local（07 脚本据此恢复）；重复执行不会覆盖原始备份。
+# 说明：首次切换会把当前 .env 备份为 .env.bak_before_local（同为本机配置备份）；重复执行不会覆盖原始备份。
 # ============================================================
 param(
     [string]$ModelName = 'aiops-qwen3b-local',

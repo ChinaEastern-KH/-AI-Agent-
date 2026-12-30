@@ -22,6 +22,8 @@ __pycache__/
 
 # 微信开发者工具
 miniprogram/project.private.config.json
+# 小程序真机联调的本机地址（由 scripts/set-miniprogram-host.ps1 生成，示例见 config.local.example.js）
+miniprogram/config.local.js
 
 # 本地大模型 / 微调产物（体积大，不入库；下载与训练见 docs/12、docs/13 与 ai-service/finetune、ai-service/llm_finetune）
 ai-service/models/

@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""LangChain 大模型调用封装（OpenAI 兼容接口）。未配置 API Key 时返回 None，由上层走抽取式生成。"""
+"""LangChain 大模型调用封装（OpenAI 兼容接口，仅连接本机推理服务）。未配置 Key 时返回 None，由上层走抽取式生成。"""
 import logging
 from typing import Iterator, Optional
+from urllib.parse import urlparse
 
 from .config import settings
 
@@ -14,6 +15,11 @@ class LLMClient:
         self.chain = None
         self.llm = None
         self.mode = "extractive-fallback（未配置 LLM_API_KEY）"
+        host = (urlparse(settings.llm_base_url or "").hostname or "").lower()
+        if settings.llm_local_only and host not in {"127.0.0.1", "localhost", "::1"}:
+            logger.warning("LLM_LOCAL_ONLY=true：拒绝非本机 LLM 地址 %s，使用抽取式生成", settings.llm_base_url)
+            self.mode = f"extractive-fallback（LLM_LOCAL_ONLY 拒绝非本机地址）"
+            return
         if not settings.llm_api_key.strip():
             return
         try:

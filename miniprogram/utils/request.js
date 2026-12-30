@@ -1,4 +1,6 @@
-const BASE_URL = 'http://127.0.0.1:8080/api'
+const { getBaseUrl } = require('../config')
+
+// 每次请求实时读取：支持 config.local.js（局域网 IP）与运行期 storage 覆盖
 
 function getToken() {
   return wx.getStorageSync('aiops_token') || ''
@@ -14,7 +16,7 @@ function request(options) {
   return new Promise((resolve, reject) => {
     const token = getToken()
     wx.request({
-      url: BASE_URL + options.url,
+      url: getBaseUrl() + options.url,
       method: options.method || 'GET',
       data: options.data || {},
       timeout: options.timeout || 90000,
@@ -49,7 +51,7 @@ function uploadImage(filePath) {
   return new Promise((resolve, reject) => {
     const token = getToken()
     wx.uploadFile({
-      url: BASE_URL + '/files/upload',
+      url: getBaseUrl() + '/files/upload',
       filePath,
       name: 'file',
       header: token ? { Authorization: 'Bearer ' + token } : {},
@@ -79,7 +81,7 @@ function uploadAudio(filePath, extra = {}) {
   return new Promise((resolve, reject) => {
     const token = getToken()
     wx.uploadFile({
-      url: BASE_URL + '/ai/asr',
+      url: getBaseUrl() + '/ai/asr',
       filePath,
       name: 'file',
       timeout: 120000,
@@ -156,7 +158,7 @@ function postStream(url, data, onEvent, extra = {}) {
     let finished = false
     let gotAny = false
     const task = wx.request({
-      url: BASE_URL + url,
+      url: getBaseUrl() + url,
       method: 'POST',
       data: data || {},
       timeout: extra.timeout || 240000,
@@ -223,4 +225,4 @@ function postStream(url, data, onEvent, extra = {}) {
   })
 }
 
-module.exports = { BASE_URL, request, get, post, postStream, uploadImage, uploadAudio, getToken, toLogin }
+module.exports = { getBaseUrl, request, get, post, postStream, uploadImage, uploadAudio, getToken, toLogin }

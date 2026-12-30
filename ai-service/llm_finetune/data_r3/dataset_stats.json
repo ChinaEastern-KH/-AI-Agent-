@@ -1,0 +1,56 @@
+{
+  "generatedAt": "2026-12-30 21:47:20",
+  "builder": "build_refusal_samples.py",
+  "mode": "rule-local",
+  "seed": 42,
+  "requested": 70,
+  "base": {
+    "train": 445,
+    "val": 48,
+    "total": 493
+  },
+  "candidates": 67,
+  "kept": 65,
+  "dropped": {
+    "evalSimilar": 0,
+    "duplicate": 2,
+    "invalid": 0
+  },
+  "added": {
+    "train": 59,
+    "val": 6,
+    "byKind": {
+      "device_attr": 52,
+      "org_level": 4,
+      "out_of_scope": 9
+    }
+  },
+  "final": {
+    "train": 504,
+    "val": 54,
+    "total": 558,
+    "trainBySourceType": {
+      "work_order": 58,
+      "triple": 173,
+      "boundary": 11,
+      "chunk_section": 37,
+      "triple_group": 18,
+      "ext_fsiq": 54,
+      "ext_ai4i": 22,
+      "ext_cfdk": 72,
+      "refusal_round": 59
+    },
+    "valBySourceType": {
+      "triple": 19,
+      "chunk_section": 4,
+      "boundary": 1,
+      "triple_group": 2,
+      "work_order": 6,
+      "ext_cfdk": 8,
+      "ext_ai4i": 2,
+      "ext_fsiq": 6,
+      "refusal_round": 6
+    }
+  },
+  "elapsedSec": 0.4
+}

@@ -1,0 +1,16 @@
+# ============================================================
+# 合并 r3（拒答补训）LoRA 适配器并导出完整 HF 模型
+#   llamafactory-cli export configs/qwen3b_export_r3.yaml
+# 输入：基座 models/aiops-qwen3b-merged（r2）+ saves/qwen3b-aiops-qlora-r3（r3 适配器）
+# 输出：models/aiops-qwen3b-merged-r3（完整 HF 权重）
+# 说明：export_device: cpu 避免 8GB 显存加载 3B bf16 时 OOM（需要约 10~12GB 内存，耗时 1~2 分钟）
+# ============================================================
+model_name_or_path: models/aiops-qwen3b-merged
+adapter_name_or_path: saves/qwen3b-aiops-qlora-r3
+template: qwen
+finetuning_type: lora
+export_dir: models/aiops-qwen3b-merged-r3
+export_size: 2
+export_device: cpu
+export_legacy_format: false
+trust_remote_code: true

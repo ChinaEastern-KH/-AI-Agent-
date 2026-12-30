@@ -1,7 +1,7 @@
 ﻿# ============================================================
 # 11 把 ai-service\.env 切回 llama.cpp 本地微调模型（:11434，GGUF），并重启 AI 服务
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\11_switch_env_llama.ps1
-# 说明：不覆盖 .env.bak_before_local（原始 DeepSeek 配置），只把 LLM_* 改回 llama-server。
+# 说明：全本地化配置（LLM_LOCAL_ONLY=true），只把 LLM_* 改回 llama-server（:11434 本地微调模型）。
 # ============================================================
 param(
     [string]$ModelName = 'aiops-qwen3b-local',

@@ -7,9 +7,10 @@ AI 检索与问答效果评测脚本
       对 .runtime/eval_questions.json 中 18 道可答题，分别以 vector / hybrid / hybrid_graph
       三种检索模式调用 POST /ai/kb/search（top_k=5），计算文档级 Hit@1/3/5、Recall@5、MRR@5，
       结果写入 .runtime/eval_retrieval.json。
-  python -X utf8 scripts/eval_retrieval.py gen --label deepseek [--force-extractive] [--ids E01,E03]
+  python -X utf8 scripts/eval_retrieval.py gen --label tuned3b [--force-extractive] [--ids E01,E03]
       调用 POST /ai/ask 生成回答，结果写入 .runtime/eval_gen_<label>.json
-      （DeepSeek：不加 --force-extractive；抽取式：加 --force-extractive；本地 3B：切 .env 后加 --label llama3b）
+      （运行配置已全面本地化：/ai/ask 默认走本机 llama.cpp 或 OpenVINO；deepseek 仅为历史对比基线，不再调用。
+       抽取式：加 --force-extractive；微调 llama：--label tuned3b；OpenVINO：--label ov3b；原版 3B：--label llama3b）
   python -X utf8 scripts/eval_retrieval.py report
       读取上述 JSON 打印汇总表（检索指标 + 生成客观指标）。
 依赖：requests（标准库之外仅此一项）。

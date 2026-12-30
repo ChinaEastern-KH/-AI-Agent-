@@ -42,14 +42,16 @@ class Settings(BaseSettings):
     embedding_device: str = "cpu"
     embedding_dim: int = 384  # hashing 回退维度
 
-    # LLM（OpenAI 兼容）
-    llm_api_key: str = ""
-    llm_base_url: str = "https://api.deepseek.com/v1"
-    llm_model: str = "deepseek-chat"
+    # LLM（OpenAI 兼容，仅使用本机推理服务：llama.cpp :11434 / OpenVINO :11435）
+    llm_api_key: str = "sk-local-llama"
+    llm_base_url: str = "http://127.0.0.1:11434/v1"
+    llm_model: str = "aiops-qwen3b-local"
     llm_temperature: float = 0.2
     # 本地小模型（CPU 推理）生成较慢，超时与最大输出长度可调
-    llm_timeout: int = 120
+    llm_timeout: int = 300
     llm_max_tokens: int = 900
+    # 仅允许本机 LLM 端点（127.0.0.1 / localhost / ::1），拒绝任何云端地址，保证推理全本地
+    llm_local_only: bool = True
 
     # 检索参数
     data_dir: str = str(BASE_DIR / "data")

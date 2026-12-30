@@ -1,0 +1,65 @@
+# ============================================================
+# Qwen2.5-3B-Instruct 拒答补训（r3）QLoRA SFT 配置 —— RTX 4070 Laptop 8GB
+# 目的：修复 12-30 续训后的「边界拒答回归」（tuned3b 0/2、ov3b 0/2）
+# 数据：data_r3/（在 493 条续训数据上追加 65 条拒答样本 → 558 条：train 504 / val 54）
+#       由 build_refusal_samples.py 生成（纯本地规则，与 /ai/ask 输入格式对齐）
+# 起点：以 r2 合并权重 models/aiops-qwen3b-merged（基线 + 329 + 工厂开源续训结果）为基座，
+#       重新训练一个 LoRA 适配器（2 epochs，学习率 5e-5，低于首轮/续训的 1e-4，避免继续向长答漂移）
+# 用法：powershell -ExecutionPolicy Bypass -File scripts\14_train_refusal_r3.ps1
+# 产物：saves/qwen3b-aiops-qlora-r3/
+# 说明：若 8GB 显存 OOM，保持 batch=1、gradient_accumulation_steps=8 不变，先把 cutoff_len 800→768
+# ============================================================
+### model
+model_name_or_path: models/aiops-qwen3b-merged
+trust_remote_code: true
+
+### method
+stage: sft
+do_train: true
+finetuning_type: lora
+quantization_bit: 4
+quantization_method: bitsandbytes
+lora_rank: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target: q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj
+gradient_checkpointing: true
+
+### dataset
+dataset: aiops_sft
+eval_dataset: aiops_val
+dataset_dir: data_r3
+template: qwen
+cutoff_len: 800
+max_samples: 100000
+overwrite_cache: true
+preprocessing_num_workers: 2
+
+### output
+output_dir: saves/qwen3b-aiops-qlora-r3
+logging_steps: 5
+save_strategy: epoch
+save_total_limit: 2
+plot_loss: true
+overwrite_output_dir: true
+report_to: none
+
+### train
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 8
+learning_rate: 5.0e-5
+num_train_epochs: 2
+lr_scheduler_type: cosine
+warmup_ratio: 0.1
+weight_decay: 0.0
+bf16: true
+fp16: false
+max_grad_norm: 1.0
+ddp_timeout: 180000000
+
+### eval
+eval_strategy: epoch
+load_best_model_at_end: true
+metric_for_best_model: eval_loss
+greater_is_better: false
