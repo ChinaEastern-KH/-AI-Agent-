@@ -1,19 +1,19 @@
 const { get, post, postStream } = require('../../utils/request')
 
-function formatAnswer(res, fallbackQuestion) {
-  const cites = (res.citations || []).map((c) => ({
+function mapCitation(c) {
+  const raw = c.content || ''
+  return {
     title: c.title || '知识片段',
-    sourceType: c.sourceType || '知识库',
-    hybridScore: c.hybridScore,
-    snippet: (c.content || '').slice(0, 110) + '…'
-  }))
-  const route = Array.isArray(res.route) ? res.route.join(' → ') : (res.route || '')
+    sourceType: c.sourceType || '',
+    snippet: raw.length > 110 ? raw.slice(0, 110) + '…' : raw
+  }
+}
+
+function formatAnswer(res) {
   return {
     role: 'assistant',
-    content: res.answer || '（无回答）',
-    citations: cites,
-    metaText: [route ? '路由：' + route : '', res.duration_ms ? '耗时 ' + res.duration_ms + ' ms' : '', res.cached ? '命中缓存' : ''].filter(Boolean).join(' · '),
-    rewritten: res.rewritten_query || ''
+    content: res.answer || '暂无回答',
+    citations: (res.citations || []).map(mapCitation)
   }
 }
 
@@ -22,17 +22,17 @@ Page({
     messages: [],
     question: '',
     devices: [],
-    deviceNames: ['不关联设备（仅知识库问答）'],
+    deviceNames: ['不关联设备'],
     deviceIndex: 0,
     asking: false,
     conversationId: null,
     scrollTo: '',
     suggestions: [
-      '1号空压机排气温度高是什么原因？',
-      '空压机异响并伴随漏油应该怎么排查？',
-      '数控车床主轴异常振动的处理步骤',
+      '空压机排气温度偏高有哪些原因？',
+      '空压机出现异响并伴随漏油如何排查？',
+      '数控车床主轴振动异常怎么处理？',
       '离心泵振动超标、轴承温度高如何检修？',
-      '皮带输送机跑偏和打滑的原因及调整方法'
+      '皮带输送机跑偏打滑的原因及调整方法'
     ]
   },
 
@@ -61,7 +61,7 @@ Page({
       const list = await get('/devices/all')
       this.setData({
         devices: list,
-        deviceNames: ['不关联设备（仅知识库问答）'].concat(list.map((d) => `${d.name}（${d.deviceNo}）`))
+        deviceNames: ['不关联设备'].concat(list.map((d) => `${d.name}（${d.deviceNo}）`))
       })
     } catch (e) { /* ignore */ }
   },
@@ -112,17 +112,14 @@ Page({
     }
 
     try {
-      // 优先走 SSE 分块流式（打字机效果）
+      // 优先使用分块流式返回
       this.setData({ messages: this.data.messages.concat([placeholder]) })
       this.scrollBottom()
       await postStream('/ai/ask/stream', payload, (ev) => {
         if (!ev || !ev.type) return
         if (ev.type === 'meta') {
           streamMeta = ev
-          if (ev.citations) updateStreamMsg({ citations: (ev.citations || []).map((c) => ({
-            title: c.title || '知识片段', sourceType: c.sourceType || '知识库', hybridScore: c.hybridScore,
-            snippet: (c.content || '').slice(0, 110) + '…'
-          })) })
+          if (ev.citations) updateStreamMsg({ citations: (ev.citations || []).map(mapCitation) })
         } else if (ev.type === 'delta') {
           streamedText += ev.delta || ''
           updateStreamMsg({ content: streamedText })
@@ -132,11 +129,11 @@ Page({
           updateStreamMsg({ content: streamedText })
         } else if (ev.type === 'done') {
           doneRes = ev
-          updateStreamMsg(formatAnswer(Object.assign({}, streamMeta, ev, { answer: ev.answer || streamedText }), text))
+          updateStreamMsg(formatAnswer(Object.assign({}, streamMeta, ev, { answer: ev.answer || streamedText })))
         } else if (ev.type === 'saved') {
           if (ev.conversationId) this.setData({ conversationId: ev.conversationId })
         } else if (ev.type === 'error') {
-          streamError = ev.message || '流式生成异常'
+          streamError = ev.message || '服务暂时不可用，请稍后重试'
         }
       }, { timeout: 240000 })
 
@@ -145,12 +142,12 @@ Page({
         throw new Error('empty stream')
       }
       if (!doneRes) {
-        updateStreamMsg(formatAnswer(Object.assign({}, streamMeta, { answer: streamedText }), text))
+        updateStreamMsg(formatAnswer(Object.assign({}, streamMeta, { answer: streamedText })))
       }
       if (doneRes && doneRes.conversationId) this.setData({ conversationId: doneRes.conversationId })
       this.scrollBottom()
     } catch (e) {
-      // 流式不可用时自动回退到非流式 /ai/ask，避免老版本基础库不支持 enableChunked
+      // 流式不可用时回退到普通请求
       try {
         const msgs = this.data.messages
         if (msgs.length > streamIdx && msgs[streamIdx].streaming) {
@@ -158,12 +155,13 @@ Page({
         }
         const res = await post('/ai/ask', payload, { timeout: 240000 })
         this.setData({
-          messages: this.data.messages.concat([formatAnswer(res, text)]),
+          messages: this.data.messages.concat([formatAnswer(res)]),
           conversationId: res.conversationId || conversationId
         })
         this.scrollBottom()
       } catch (err) {
         this.setData({ messages: this.data.messages.slice(0, streamIdx) })
+        wx.showToast({ title: '服务暂时不可用，请稍后重试', icon: 'none' })
       }
     } finally {
       this.setData({ asking: false })

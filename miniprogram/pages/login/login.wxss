@@ -1,10 +1,59 @@
-.login-page { min-height: 100vh; background: linear-gradient(180deg, #5b141b 0%, #8c1d25 42%, #f6f1e8 42%); padding: 0 32rpx 60rpx; box-sizing: border-box; }
-.login-hero { padding: 110rpx 0 70rpx; color: #fff; text-align: center; }
-.login-logo { width: 108rpx; height: 108rpx; border-radius: 28rpx; margin: 0 auto 24rpx; background: linear-gradient(135deg, #d6a655, #a9792f); color: #3a0f15; font-weight: 800; font-size: 44rpx; line-height: 108rpx; }
-.login-title { font-size: 42rpx; font-weight: 700; letter-spacing: 2rpx; }
-.login-sub { margin-top: 14rpx; font-size: 24rpx; color: #f1dcc8; }
-.login-card { background: #fff; border-radius: 24rpx; padding: 40rpx 32rpx; box-shadow: 0 12rpx 40rpx rgba(60, 20, 20, 0.18); }
-.login-btn { margin-top: 12rpx; }
-.quick-title { margin-top: 34rpx; font-size: 24rpx; color: #8a7c6e; }
-.quick-list { display: flex; flex-wrap: wrap; gap: 16rpx; margin-top: 16rpx; }
-.quick-item { padding: 12rpx 22rpx; border-radius: 999rpx; background: #faf3e8; border: 2rpx solid #e3c99c; color: #7a5420; font-size: 24rpx; }
+.login-page {
+  min-height: 100vh;
+  background: #f2f4f7;
+  padding: 96rpx 40rpx 48rpx;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+.brand { margin-bottom: 56rpx; }
+.brand-mark {
+  width: 88rpx;
+  height: 88rpx;
+  border-radius: 18rpx;
+  background: #1f5b84;
+  color: #ffffff;
+  font-size: 40rpx;
+  font-weight: 600;
+  line-height: 88rpx;
+  text-align: center;
+  margin-bottom: 28rpx;
+}
+.brand-name {
+  font-size: 44rpx;
+  font-weight: 600;
+  color: #16324a;
+  letter-spacing: 1rpx;
+}
+.brand-desc {
+  margin-top: 12rpx;
+  font-size: 25rpx;
+  color: #7a8794;
+}
+.login-card {
+  background: #ffffff;
+  border: 2rpx solid #e4e9ef;
+  border-radius: 14rpx;
+  padding: 40rpx 32rpx 34rpx;
+}
+.login-card-title {
+  font-size: 30rpx;
+  font-weight: 600;
+  color: #1e2a36;
+  margin-bottom: 28rpx;
+}
+.login-btn { margin-top: 36rpx; }
+.login-tip {
+  margin-top: 24rpx;
+  text-align: center;
+  font-size: 23rpx;
+  color: #93a1b0;
+}
+.login-footer {
+  margin-top: auto;
+  padding-top: 48rpx;
+  text-align: center;
+  font-size: 23rpx;
+  color: #9aa8b6;
+  letter-spacing: 1rpx;
+}

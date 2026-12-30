@@ -1,8 +1,8 @@
 page {
-  background: #f6f1e8;
-  color: #26221e;
+  background: #f2f4f7;
+  color: #1e2a36;
   font-size: 28rpx;
-  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
 }
 
 .page-wrap {
@@ -11,96 +11,126 @@ page {
 
 .card {
   background: #ffffff;
-  border-radius: 20rpx;
-  padding: 24rpx;
+  border: 2rpx solid #e4e9ef;
+  border-radius: 12rpx;
+  padding: 28rpx;
   margin-bottom: 20rpx;
-  box-shadow: 0 4rpx 16rpx rgba(60, 40, 20, 0.06);
 }
 
 .card-title {
-  font-size: 30rpx;
-  font-weight: 700;
-  margin-bottom: 16rpx;
+  font-size: 29rpx;
+  font-weight: 600;
+  color: #1e2a36;
+  margin-bottom: 20rpx;
   padding-left: 14rpx;
-  border-left: 8rpx solid #8c1d25;
-  line-height: 1.2;
+  border-left: 6rpx solid #1f5b84;
+  line-height: 1.25;
 }
 
 .muted {
-  color: #8a7c6e;
+  color: #7a8794;
   font-size: 24rpx;
 }
 
 .tag {
   display: inline-block;
-  padding: 4rpx 14rpx;
-  border-radius: 999rpx;
+  padding: 4rpx 12rpx;
+  border-radius: 6rpx;
   font-size: 22rpx;
   line-height: 1.5;
+  flex-shrink: 0;
 }
 
-.tag-red { background: #fbe9e7; color: #c0392b; }
-.tag-orange { background: #fdf1dc; color: #b0741f; }
-.tag-blue { background: #e8effa; color: #2f5da8; }
-.tag-green { background: #e7f4ea; color: #2f6b46; }
-.tag-gray { background: #f0ece6; color: #8a7c6e; }
-.tag-purple { background: #efe9f8; color: #6b48a0; }
+.tag-red { background: #fbebe8; color: #b23a2e; }
+.tag-orange { background: #fcf2e3; color: #a45c12; }
+.tag-blue { background: #e9f1f7; color: #1f5b84; }
+.tag-green { background: #e8f3ee; color: #2e6b52; }
+.tag-gray { background: #eef1f4; color: #6e7b88; }
+.tag-purple { background: #eceef8; color: #4f5e93; }
 
 .btn-primary {
-  background: #8c1d25 !important;
-  color: #fff !important;
-  border-radius: 14rpx !important;
+  background: #1f5b84 !important;
+  color: #ffffff !important;
+  border-radius: 10rpx !important;
   font-size: 30rpx !important;
+  font-weight: 500 !important;
+  line-height: 88rpx !important;
+  height: 88rpx !important;
+  border: none !important;
 }
+.btn-primary::after { border: none; }
 .btn-primary[disabled] { opacity: 0.5; }
 
 .btn-plain {
-  background: #fff !important;
-  color: #8c1d25 !important;
-  border: 2rpx solid #8c1d25 !important;
-  border-radius: 14rpx !important;
+  background: #ffffff !important;
+  color: #33475b !important;
+  border: 2rpx solid #d5dde5 !important;
+  border-radius: 10rpx !important;
   font-size: 28rpx !important;
+  font-weight: 500 !important;
+  line-height: 84rpx !important;
+  height: 88rpx !important;
 }
+.btn-plain::after { border: none; }
 
 .field {
-  margin-bottom: 22rpx;
+  margin-bottom: 24rpx;
 }
 .field-label {
   font-size: 26rpx;
-  color: #5b4d41;
-  margin-bottom: 10rpx;
+  color: #33475b;
+  margin-bottom: 12rpx;
 }
 .field-input {
-  background: #faf7f2;
-  border: 2rpx solid #eadfd0;
-  border-radius: 14rpx;
+  background: #f7f9fb;
+  border: 2rpx solid #dce3ea;
+  border-radius: 8rpx;
   padding: 18rpx 20rpx;
   font-size: 28rpx;
   min-height: 44rpx;
+  color: #1e2a36;
 }
 .field-picker {
-  background: #faf7f2;
-  border: 2rpx solid #eadfd0;
-  border-radius: 14rpx;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #f7f9fb;
+  border: 2rpx solid #dce3ea;
+  border-radius: 8rpx;
   padding: 18rpx 20rpx;
   font-size: 28rpx;
-  color: #26221e;
+  color: #1e2a36;
+}
+.field-picker-text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.field-arrow {
+  margin-left: 16rpx;
+  color: #93a1b0;
+  font-size: 32rpx;
+  line-height: 1;
+  flex-shrink: 0;
 }
 .field-textarea {
   width: 100%;
   box-sizing: border-box;
   min-height: 180rpx;
-  background: #faf7f2;
-  border: 2rpx solid #eadfd0;
-  border-radius: 14rpx;
+  background: #f7f9fb;
+  border: 2rpx solid #dce3ea;
+  border-radius: 8rpx;
   padding: 18rpx 20rpx;
   font-size: 28rpx;
+  color: #1e2a36;
+  line-height: 1.6;
 }
-.placeholder { color: #b3a89c; }
+.placeholder { color: #a3afbb; }
 
 .empty {
   text-align: center;
-  color: #a99d90;
+  color: #93a1b0;
   padding: 80rpx 0;
   font-size: 26rpx;
 }

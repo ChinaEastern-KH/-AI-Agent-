@@ -1,13 +1,10 @@
-const { get } = require('../../utils/request')
 const { roleText } = require('../../utils/dict')
 
 Page({
   data: {
     user: null,
     roleName: '',
-    avatar: 'U',
-    status: null,
-    serviceText: ''
+    avatar: 'U'
   },
 
   onShow() {
@@ -16,18 +13,11 @@ Page({
       return
     }
     const user = wx.getStorageSync('aiops_user') || {}
-    this.setData({ user, roleName: roleText(user.roles), avatar: (user.realName || 'U').slice(0, 1) })
-    this.loadStatus()
-  },
-
-  async loadStatus() {
-    try {
-      const status = await get('/ai/status')
-      this.setData({
-        status,
-        serviceText: status.healthy ? 'AI 服务在线' : 'AI 服务离线（业务功能正常）'
-      })
-    } catch (e) { /* ignore */ }
+    this.setData({
+      user,
+      roleName: roleText(user.roles),
+      avatar: (user.realName || 'U').slice(0, 1)
+    })
   },
 
   logout() {

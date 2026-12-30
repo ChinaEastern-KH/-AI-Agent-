@@ -2,25 +2,17 @@ const { post } = require('../../utils/request')
 
 Page({
   data: {
-    username: 'operator',
-    password: '123456',
-    loading: false,
-    accounts: [
-      { username: 'operator', label: '操作工 张伟' },
-      { username: 'engineer', label: '工程师 王强' },
-      { username: 'dispatcher', label: '调度员 李建国' },
-      { username: 'admin', label: '管理员' }
-    ]
+    username: '',
+    password: '',
+    loading: false
   },
   onInput(e) {
     const field = e.currentTarget.dataset.field
     this.setData({ [field]: e.detail.value })
   },
-  fill(e) {
-    this.setData({ username: e.currentTarget.dataset.username, password: '123456' })
-  },
   async login() {
-    const { username, password } = this.data
+    const username = (this.data.username || '').trim()
+    const password = this.data.password || ''
     if (!username || !password) {
       wx.showToast({ title: '请输入用户名和密码', icon: 'none' })
       return

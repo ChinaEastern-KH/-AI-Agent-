@@ -1,11 +1,12 @@
 <view class="login-page">
-  <view class="login-hero">
-    <view class="login-logo">AI</view>
-    <view class="login-title">智能设备运维管理系统</view>
-    <view class="login-sub">基于 AI Agent · 设备报修 · 工单闭环 · 知识库诊断</view>
+  <view class="brand">
+    <view class="brand-mark">运</view>
+    <view class="brand-name">设备运维管理</view>
+    <view class="brand-desc">设备报修 · 工单流转 · 维修记录</view>
   </view>
 
   <view class="login-card">
+    <view class="login-card-title">账号登录</view>
     <view class="field">
       <view class="field-label">用户名</view>
       <input class="field-input" placeholder="请输入用户名" placeholder-class="placeholder" value="{{username}}" data-field="username" bindinput="onInput" />
@@ -15,10 +16,8 @@
       <input class="field-input" password placeholder="请输入密码" placeholder-class="placeholder" value="{{password}}" data-field="password" bindinput="onInput" />
     </view>
     <button class="btn-primary login-btn" loading="{{loading}}" bindtap="login">登 录</button>
-
-    <view class="quick-title">演示账号（密码均为 123456）</view>
-    <view class="quick-list">
-      <view class="quick-item" wx:for="{{accounts}}" wx:key="username" data-username="{{item.username}}" bindtap="fill">{{item.label}}</view>
-    </view>
+    <view class="login-tip">请使用单位分配的账号登录</view>
   </view>
+
+  <view class="login-footer">设备运维管理平台</view>
 </view>

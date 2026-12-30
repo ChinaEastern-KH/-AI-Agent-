@@ -38,7 +38,7 @@ function request(options) {
         reject(body || res)
       },
       fail(err) {
-        wx.showToast({ title: '网络异常，请检查后端服务是否启动', icon: 'none' })
+        wx.showToast({ title: '网络连接异常，请稍后重试', icon: 'none' })
         reject(err)
       }
     })

@@ -10,22 +10,42 @@
     "pages/mine/mine"
   ],
   "window": {
-    "navigationBarBackgroundColor": "#8c1d25",
-    "navigationBarTextStyle": "white",
-    "navigationBarTitleText": "智能设备运维",
-    "backgroundColor": "#f6f1e8",
+    "navigationBarBackgroundColor": "#ffffff",
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "设备运维",
+    "backgroundColor": "#f2f4f7",
     "backgroundTextStyle": "dark"
   },
   "tabBar": {
-    "color": "#8a7c6e",
-    "selectedColor": "#8c1d25",
+    "color": "#7a8794",
+    "selectedColor": "#1f5b84",
     "backgroundColor": "#ffffff",
-    "borderStyle": "black",
+    "borderStyle": "white",
     "list": [
-      { "pagePath": "pages/home/home", "text": "工作台" },
-      { "pagePath": "pages/orders/orders", "text": "工单" },
-      { "pagePath": "pages/ai/ai", "text": "AI 诊断" },
-      { "pagePath": "pages/mine/mine", "text": "我的" }
+      {
+        "pagePath": "pages/home/home",
+        "text": "工作台",
+        "iconPath": "assets/tab/home.png",
+        "selectedIconPath": "assets/tab/home-active.png"
+      },
+      {
+        "pagePath": "pages/orders/orders",
+        "text": "工单",
+        "iconPath": "assets/tab/orders.png",
+        "selectedIconPath": "assets/tab/orders-active.png"
+      },
+      {
+        "pagePath": "pages/ai/ai",
+        "text": "辅助诊断",
+        "iconPath": "assets/tab/diagnose.png",
+        "selectedIconPath": "assets/tab/diagnose-active.png"
+      },
+      {
+        "pagePath": "pages/mine/mine",
+        "text": "我的",
+        "iconPath": "assets/tab/mine.png",
+        "selectedIconPath": "assets/tab/mine-active.png"
+      }
     ]
   },
   "style": "v2",

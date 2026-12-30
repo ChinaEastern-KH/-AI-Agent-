@@ -1,10 +1,10 @@
 <view class="detail-page" wx:if="{{detail}}">
-  <view class="head">
-    <view class="row between">
+  <view class="detail-head">
+    <view class="head-top">
       <view class="head-title">{{detail.title}}</view>
       <view class="tag {{tagClass}}">{{detail.status}}</view>
     </view>
-    <view class="head-meta">{{detail.orderNo}} · 紧急度 {{detail.urgency}}</view>
+    <view class="head-meta">工单编号 {{detail.orderNo}} · 紧急程度 {{detail.urgency}}</view>
 
     <view class="steps">
       <view class="step {{detail.status !== '已取消' ? 'step-done' : ''}}">待派单</view>
@@ -21,7 +21,7 @@
     <view wx:if="{{detail.status === '已取消'}}" class="cancelled">工单已取消{{detail.cancelReason ? '：' + detail.cancelReason : ''}}</view>
   </view>
 
-  <view class="page-wrap wrap-overlap">
+  <view class="page-wrap">
     <view class="card">
       <view class="card-title">故障信息</view>
       <view class="info-row"><text class="info-label">故障设备</text><text class="info-value">{{detail.deviceName}}（{{detail.deviceNo}}）</text></view>
@@ -31,7 +31,7 @@
       <view class="info-row"><text class="info-label">负责人</text><text class="info-value">{{detail.assigneeName || '未指派'}}</text></view>
       <view wx:if="{{detail.satisfactionScore}}" class="info-row">
         <text class="info-label">满意度</text>
-        <text class="info-value" style="color:#b0741f;font-weight:600;">{{detail.satisfactionScore}} 星{{detail.satisfactionComment ? ' · ' + detail.satisfactionComment : ''}}</text>
+        <text class="info-value satisfaction">{{detail.satisfactionScore}} 星{{detail.satisfactionComment ? ' · ' + detail.satisfactionComment : ''}}</text>
       </view>
       <view class="block-label">故障描述</view>
       <view class="pre">{{detail.description}}</view>
@@ -70,12 +70,12 @@
       </view>
     </view>
 
-    <view style="height: 140rpx;"></view>
+    <view style="height: 120rpx;"></view>
   </view>
 
   <!-- 底部操作栏 -->
   <view class="action-bar">
-    <view class="action-btn action-ai" bindtap="aiAsk">AI 诊断</view>
+    <view class="action-btn action-secondary" bindtap="aiAsk">辅助诊断</view>
     <view wx:if="{{canAccept}}" class="action-btn action-main" bindtap="accept">接 单</view>
     <view wx:if="{{canComplete}}" class="action-btn action-main" bindtap="openComplete">完成维修</view>
     <view wx:if="{{canArchive}}" class="action-btn action-main" bindtap="archive">验收归档</view>
