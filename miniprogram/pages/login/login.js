@@ -4,6 +4,7 @@ Page({
   data: {
     username: '',
     password: '',
+    tenantCode: '',
     loading: false
   },
   onInput(e) {
@@ -19,7 +20,10 @@ Page({
     }
     this.setData({ loading: true })
     try {
-      const data = await post('/auth/login', { username, password })
+      const tenantCode = (this.data.tenantCode || '').trim()
+      const payload = { username, password }
+      if (tenantCode) payload.tenantCode = tenantCode
+      const data = await post('/auth/login', payload)
       wx.setStorageSync('aiops_token', data.token)
       wx.setStorageSync('aiops_user', data.user)
       getApp().globalData.user = data.user

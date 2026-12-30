@@ -204,7 +204,7 @@ def kb_search(req: SearchRequest):
     boost_titles = None
     if mode == "hybrid_graph":
         try:
-            rewrite = query_rewrite_agent.rewrite(req.query, None)
+            rewrite = query_rewrite_agent.rewrite(req.query, None, use_llm=False)
             boost_titles = set(get_graph().search(req.query, rewrite.device).get("docTitles") or [])
         except Exception as e:  # 图谱不可用时退化为纯 hybrid
             logger.warning("检索评测模式图谱增强失败，退化为 hybrid：%s", e)

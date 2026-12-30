@@ -14,6 +14,11 @@ Page({
     canArchive: false,
     canCancel: false,
     canRate: false,
+    canAssign: false,
+    showAssign: false,
+    assignCandidates: [],
+    assignStrategy: '',
+    assignLoading: false,
     showRate: false,
     rateScore: 5,
     rateComment: '',
@@ -53,6 +58,7 @@ Page({
         tagClass: STATUS_TAG[detail.status] || 'tag-gray',
         logs,
         canAccept: detail.status === '待接单' && (isAdmin || isAssignee),
+        canAssign: detail.status === '待派单' && (isAdmin || isDispatcher),
         canComplete: detail.status === '维修中' && (isAdmin || isAssignee),
         canArchive: detail.status === '待验收' && (isAdmin || isDispatcher),
         canCancel: ['待派单', '待接单'].indexOf(detail.status) >= 0 && (isAdmin || isDispatcher),
@@ -199,6 +205,51 @@ Page({
       this.setData({ showRate: false })
       this.load()
     } catch (e) { /* ignore */ } finally {
+      this.setData({ submitting: false })
+    }
+  },
+
+  // ---- 派单 / 智能派单 ----
+  async openAssign() {
+    this.setData({ showAssign: true, assignLoading: true, assignCandidates: [], assignStrategy: '' })
+    try {
+      const rec = await get(`/work-orders/${this.data.id}/dispatch-recommend`)
+      this.setData({
+        assignCandidates: rec.candidates || [],
+        assignStrategy: rec.strategy || ''
+      })
+    } catch (e) { /* 已提示 */ } finally {
+      this.setData({ assignLoading: false })
+    }
+  },
+
+  closeAssign() {
+    this.setData({ showAssign: false })
+  },
+
+  async pickAssign(e) {
+    if (this.data.submitting) return
+    const assigneeId = e.currentTarget.dataset.uid
+    this.setData({ submitting: true })
+    try {
+      await post(`/work-orders/${this.data.id}/assign`, { assigneeId })
+      wx.showToast({ title: '派单成功', icon: 'success' })
+      this.setData({ showAssign: false })
+      this.load()
+    } catch (e) { /* 已提示 */ } finally {
+      this.setData({ submitting: false })
+    }
+  },
+
+  async autoAssign() {
+    if (this.data.submitting) return
+    this.setData({ submitting: true })
+    try {
+      await post(`/work-orders/${this.data.id}/auto-assign`, {})
+      wx.showToast({ title: '已按推荐派单', icon: 'success' })
+      this.setData({ showAssign: false })
+      this.load()
+    } catch (e) { /* 已提示 */ } finally {
       this.setData({ submitting: false })
     }
   },

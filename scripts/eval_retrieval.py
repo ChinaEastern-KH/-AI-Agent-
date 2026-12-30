@@ -126,7 +126,7 @@ def cmd_gen(args):
         body = {"question": q["question"], "top_k": 5, "force_extractive": bool(args.force_extractive)}
         t0 = time.perf_counter()
         try:
-            r = requests.post(f"{AI}/ai/ask", json=body, timeout=240)
+            r = requests.post(f"{AI}/ai/ask", json=body, timeout=420)  # 与后端 AI_TIMEOUT_MS 对齐；反思双次生成最坏可超 240s
             r.raise_for_status()
             d = r.json()
             elapsed = int((time.perf_counter() - t0) * 1000)

@@ -66,7 +66,10 @@ function uploadImage(filePath) {
           reject(e)
         }
       },
-      fail: reject
+      fail(err) {
+        wx.showToast({ title: '图片上传失败，请检查网络', icon: 'none' })
+        reject(err)
+      }
     })
   })
 }

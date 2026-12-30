@@ -21,21 +21,20 @@
 - 数据来源构成（合并后）：原 triple 192 / work_order 64 / chunk_section 41 / triple_group 20 / boundary 12 + 外部 ext_cfdk 80 / ext_fsiq 60 / ext_ai4i 24
 - 训练配置 `configs/qwen3b_qlora_4070.yaml` 已将 `num_train_epochs` 由 4 调为 3（增加外部数据后约 445/8×3≈168 步，降低模板过拟合风险）
 
-## 3. 当前阻塞（未完成项）
+## 3. 执行结果（2026-12-30 已在 AZURE-33A01 / RTX 4070 Laptop 完成）
 
-本轮在同步后的 AZURE-31A01 机器上继续执行时发现：
+此前在 AZURE-31A01（AMD 4500U、无 NVIDIA、无模型权重）上的阻塞已解除：仓库与数据同步回 33A01 后，下列步骤**全部实跑完成**：
 
-- 该机器硬件为 **AMD Ryzen 5 4500U + AMD Radeon Graphics，无 NVIDIA GPU**（`nvidia-smi` 不存在，`Win32_VideoController` 无 NVIDIA），内存 15.4GB；
-- 同步后的仓库中不含 `.runtime/llm-venv`、`.runtime/ov-venv`、`llama-server.exe`，也不含 `ai-service/llm_finetune/models/` 下任何基座/合并/GGUF/OpenVINO 权重；
-- 原 RTX 4070 Laptop 机器（AZURE-33A01）在 2026-12-30 02:10 左右离线，无法继续在其上完成 QLoRA 训练与双后端实测。
+1. **QLoRA 续训**：493 条（train 445 / val 48）3 epochs / 168 步完成，最优验证 `eval_loss=0.015438380651175976`（saves\qwen3b-aiops-qlora，2026-12-30 03:57）；
+2. **合并导出**：`models\aiops-qwen3b-merged`（2026-12-30 03:59）；
+3. **GGUF**：F16 5892.1MB（03:59:35）、Q4_K_M 1840.5MB（04:00:11）；
+4. **OpenVINO int4**：`models\aiops-qwen3b-ov-int4` 1694.4MB（04:01:28）；
+5. **双后端全量测试**：llama.cpp 与 OpenVINO 分别执行 `scripts/full_test.py` **400/400 通过**（日志 `.runtime\logs\full_test_20261230_llama_final.log`、`full_test_20261230_openvino_r4.log`）；浏览器 E2E 73 项、新功能页 13 项、反思 pytest 9 项在 llama 后端通过；
+6. **2026-12-30 晚修复回归**：缓存键模式隔离、降级答案不入缓存、小程序派单/智能派单与 prefill 竞态等修复后重跑全量回归（结果见 `docs\17` 与 `.runtime\logs\*fixreg*.log`）。
 
-因此以下步骤**尚未执行完成，不能声称已通过**：
-1. 用新 493 条数据重跑 QLoRA（3 epochs）与 LoRA 合并；
-2. 重新导出 GGUF F16 / Q4_K_M；
-3. 重新导出 OpenVINO int4；
-4. 分别在 llama.cpp(Qwen) 与 OpenVINO 后端运行全量全功能测试。
+20 题质量复评（续训权重 tuned3b / ov3b）结果回填于 `docs\13` §10 与 `docs\14` §6。
 
-## 4. 恢复条件与后续命令（在 RTX 4070 机器或具备 CUDA 的环境）
+## 4. 恢复条件与后续命令（历史阻塞期的恢复入口，已于 2026-12-30 在 33A01 实跑）
 
 1. 将本目录的 `data/`、`build_factory_external_dataset.py`、`data/external/`、`SOURCES.md` 与修改后的 `configs/qwen3b_qlora_4070.yaml` 同步到 4070 机器；
 2. 运行训练链路（`.runtime/llm-venv` 已存在时）：

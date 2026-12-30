@@ -76,11 +76,35 @@
   <!-- 底部操作栏 -->
   <view class="action-bar">
     <view class="action-btn action-secondary" bindtap="aiAsk">辅助诊断</view>
+    <view wx:if="{{canAssign}}" class="action-btn action-main" bindtap="openAssign">派 单</view>
     <view wx:if="{{canAccept}}" class="action-btn action-main" bindtap="accept">接 单</view>
     <view wx:if="{{canComplete}}" class="action-btn action-main" bindtap="openComplete">完成维修</view>
     <view wx:if="{{canArchive}}" class="action-btn action-main" bindtap="archive">验收归档</view>
     <view wx:if="{{canCancel}}" class="action-btn action-cancel" bindtap="cancel">取消工单</view>
     <view wx:if="{{canRate}}" class="action-btn action-main" bindtap="openRate">评价满意度</view>
+  </view>
+
+  <!-- 派单面板 -->
+  <view wx:if="{{showAssign}}" class="mask" bindtap="closeAssign">
+    <view class="sheet" catchtap="noop">
+      <view class="sheet-title">派单给维修工程师</view>
+      <view class="assign-strategy">{{assignStrategy || '按在办负载、同类经验与满意度综合推荐'}}</view>
+      <scroll-view scroll-y class="sheet-body">
+        <view wx:if="{{assignLoading}}" class="empty">加载中…</view>
+        <view wx:for="{{assignCandidates}}" wx:key="userId" class="cand-row" data-uid="{{item.userId}}" bindtap="pickAssign">
+          <view class="flex1">
+            <view class="cand-name">{{item.realName}}<text class="cand-score">推荐分 {{item.score}}</text></view>
+            <view class="cand-reason">{{item.reasons[0]}} · {{item.reasons[1]}}</view>
+          </view>
+          <view class="cand-go">派单</view>
+        </view>
+        <view wx:if="{{!assignLoading && !assignCandidates.length}}" class="empty">暂无可派单的在职工程师</view>
+      </scroll-view>
+      <view class="sheet-actions">
+        <button class="btn-plain flex1" bindtap="closeAssign">取消</button>
+        <button class="btn-primary flex1" loading="{{submitting}}" bindtap="autoAssign">一键智能派单</button>
+      </view>
+    </view>
   </view>
 
   <!-- 满意度评价面板 -->

@@ -48,12 +48,21 @@ Page({
     const prefill = wx.getStorageSync('ai_prefill')
     if (prefill) {
       wx.removeStorageSync('ai_prefill')
-      const idx = this.data.devices.findIndex((d) => String(d.id) === String(prefill.deviceId))
-      this.setData({
-        question: prefill.q || '',
-        deviceIndex: idx >= 0 ? idx + 1 : 0
-      })
+      this._pendingPrefill = prefill
+      this.applyPrefill()
     }
+  },
+
+  // 设备列表异步加载：未就绪时暂存 prefill，加载完成后重放，避免首跳丢失设备关联
+  applyPrefill() {
+    const p = this._pendingPrefill
+    if (!p || !this.data.devices.length) return
+    const idx = this.data.devices.findIndex((d) => String(d.id) === String(p.deviceId))
+    this.setData({
+      question: p.q || '',
+      deviceIndex: idx >= 0 ? idx + 1 : 0
+    })
+    this._pendingPrefill = null
   },
 
   async loadDevices() {
@@ -63,6 +72,7 @@ Page({
         devices: list,
         deviceNames: ['不关联设备'].concat(list.map((d) => `${d.name}（${d.deviceNo}）`))
       })
+      this.applyPrefill()
     } catch (e) { /* ignore */ }
   },
 

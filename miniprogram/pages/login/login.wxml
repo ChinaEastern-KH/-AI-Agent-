@@ -15,6 +15,10 @@
       <view class="field-label">密码</view>
       <input class="field-input" password placeholder="请输入密码" placeholder-class="placeholder" value="{{password}}" data-field="password" bindinput="onInput" />
     </view>
+    <view class="field">
+      <view class="field-label">租户编码（可选）</view>
+      <input class="field-input" placeholder="留空为默认租户" placeholder-class="placeholder" value="{{tenantCode}}" data-field="tenantCode" bindinput="onInput" />
+    </view>
     <button class="btn-primary login-btn" loading="{{loading}}" bindtap="login">登 录</button>
     <view class="login-tip">请使用单位分配的账号登录</view>
   </view>

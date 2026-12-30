@@ -3,7 +3,7 @@ const { STATUS_TAG, hasRole } = require('../../utils/dict')
 
 Page({
   data: {
-    tabs: ['全部', '待派单', '待接单', '维修中', '待验收', '已归档'],
+    tabs: ['全部', '待派单', '待接单', '维修中', '待验收', '已归档', '已取消'],
     status: '全部',
     isEngineer: false,
     mineOnly: false,

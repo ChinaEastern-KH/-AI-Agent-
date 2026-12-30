@@ -45,7 +45,7 @@ const router = useRouter()
 const store = useUserStore()
 const formRef = ref()
 const loading = ref(false)
-const form = reactive({ tenantCode: 'default', username: 'admin', password: '123456' })
+const form = reactive({ tenantCode: 'default', username: '', password: '' })
 const rules = {
   tenantCode: [{ required: true, message: '请输入租户编码（默认 default）', trigger: 'blur' }],
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],

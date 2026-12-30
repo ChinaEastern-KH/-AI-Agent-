@@ -44,7 +44,7 @@ public class AiService {
         Long uid = AuthContext.userId();
         String question = req.getQuestion().trim();
         int topK = req.getTopK() == null ? 5 : req.getTopK();
-        String cacheKey = askCacheKey(question, req.getDeviceId());
+        String cacheKey = askCacheKey(question, req.getDeviceId(), topK, Boolean.TRUE.equals(req.getForceExtractive()));
         boolean isAdmin = AuthContext.get() != null && AuthContext.get().hasRole("ADMIN");
         // 先校验会话归属再调用大模型：避免越权请求消耗一次完整的 LLM 推理
         if (req.getConversationId() != null) {
@@ -67,10 +67,12 @@ public class AiService {
         }
         if (aiResp == null) {
             aiResp = aiGateway.ask(question, req.getDeviceId(), topK, Boolean.TRUE.equals(req.getForceExtractive()));
-            try {
-                redisTemplate.opsForValue().set(cacheKey, objectMapper.writeValueAsString(aiResp), Duration.ofMinutes(10));
-            } catch (Exception e) {
-                log.warn("写入 AI 缓存失败：{}", e.getMessage());
+            if (!isFallbackResponse(aiResp)) {
+                try {
+                    redisTemplate.opsForValue().set(cacheKey, objectMapper.writeValueAsString(aiResp), Duration.ofMinutes(10));
+                } catch (Exception e) {
+                    log.warn("写入 AI 缓存失败：{}", e.getMessage());
+                }
             }
         }
 
@@ -156,7 +158,7 @@ public class AiService {
     public void askStream(AiAskRequest req, Long uid, boolean isAdmin, java.io.OutputStream out) {
         String question = req.getQuestion().trim();
         int topK = req.getTopK() == null ? 5 : req.getTopK();
-        String cacheKey = askCacheKey(question, req.getDeviceId());
+        String cacheKey = askCacheKey(question, req.getDeviceId(), topK, Boolean.TRUE.equals(req.getForceExtractive()));
         long start = System.currentTimeMillis();
 
         // 提前校验会话归属，避免流结束后才因越权失败
@@ -167,15 +169,13 @@ public class AiService {
         }
 
         Map<String, Object> cachedResp = null;
-        if (!Boolean.TRUE.equals(req.getForceExtractive())) {
-            try {
-                String cachedJson = redisTemplate.opsForValue().get(cacheKey);
-                if (cachedJson != null) {
-                    cachedResp = objectMapper.readValue(cachedJson, new TypeReference<Map<String, Object>>() {});
-                }
-            } catch (Exception e) {
-                log.warn("读取 AI 流式缓存失败：{}", e.getMessage());
+        try {
+            String cachedJson = redisTemplate.opsForValue().get(cacheKey);
+            if (cachedJson != null) {
+                cachedResp = objectMapper.readValue(cachedJson, new TypeReference<Map<String, Object>>() {});
             }
+        } catch (Exception e) {
+            log.warn("读取 AI 流式缓存失败：{}", e.getMessage());
         }
 
         if (cachedResp != null) {
@@ -273,10 +273,12 @@ public class AiService {
             writeSse(out, done);
         }
 
-        try {
-            redisTemplate.opsForValue().set(cacheKey, objectMapper.writeValueAsString(aiResp), Duration.ofMinutes(10));
-        } catch (Exception e) {
-            log.warn("写入 AI 缓存失败：{}", e.getMessage());
+        if (!isFallbackResponse(aiResp)) {
+            try {
+                redisTemplate.opsForValue().set(cacheKey, objectMapper.writeValueAsString(aiResp), Duration.ofMinutes(10));
+            } catch (Exception e) {
+                log.warn("写入 AI 缓存失败：{}", e.getMessage());
+            }
         }
         Map<String, Object> saved = persistExchange(uid, isAdmin, question, req.getConversationId(), aiResp, cachedFlag);
         saved.put("type", "saved");
@@ -369,9 +371,18 @@ public class AiService {
         return result;
     }
 
-    private String askCacheKey(String question, Long deviceId) {
-        // 多租户：缓存键带租户前缀，避免不同租户相同问题互相命中
-        return "ai:ask:t" + TenantContext.get() + ":" + DigestUtils.md5DigestAsHex((question + "|" + deviceId).getBytes(StandardCharsets.UTF_8));
+    private String askCacheKey(String question, Long deviceId, int topK, boolean forceExtractive) {
+        // 多租户：缓存键带租户前缀，避免不同租户相同问题互相命中；
+        // 生成模式（抽取式对比 / LLM）与 topK 入键，避免对比开关被缓存污染、不同召回规模互相命中
+        String mode = forceExtractive ? "ex" : "llm";
+        return "ai:ask:t" + TenantContext.get() + ":" + DigestUtils.md5DigestAsHex(
+                (question + "|" + deviceId + "|" + topK + "|" + mode).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 降级兜底答案（LLM 不可用/调用失败）不入缓存，避免 LLM 恢复后同题仍返回降级答案 */
+    private boolean isFallbackResponse(Map<String, Object> aiResp) {
+        Object mode = aiResp == null ? null : aiResp.get("mode");
+        return mode != null && String.valueOf(mode).startsWith("extractive-fallback");
     }
 
     /** 语音上报：把音频转发给 AI 服务转写为文字 */

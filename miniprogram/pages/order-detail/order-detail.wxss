@@ -252,3 +252,40 @@
   line-height: 1;
 }
 .star-on { color: #d97706; }
+.assign-strategy {
+  font-size: 24rpx;
+  color: #7a8794;
+  margin: -8rpx 0 18rpx;
+  text-align: center;
+}
+.cand-row {
+  display: flex;
+  align-items: center;
+  padding: 18rpx 0;
+  border-bottom: 2rpx solid #eef2f5;
+}
+.cand-name {
+  font-size: 28rpx;
+  font-weight: 600;
+  color: #2b3a48;
+}
+.cand-score {
+  margin-left: 14rpx;
+  font-size: 24rpx;
+  font-weight: 500;
+  color: #1f5b84;
+}
+.cand-reason {
+  font-size: 24rpx;
+  color: #7a8794;
+  margin-top: 6rpx;
+}
+.cand-go {
+  padding: 10rpx 26rpx;
+  border-radius: 8rpx;
+  background: #f1f6fa;
+  border: 2rpx solid #c9d9e5;
+  color: #1f5b84;
+  font-size: 26rpx;
+  font-weight: 600;
+}

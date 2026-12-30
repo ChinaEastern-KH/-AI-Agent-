@@ -276,7 +276,7 @@ async function ask(preset) {
           assistant.meta.durationMs = assistant.meta.durationMs || '中断'
           return
         }
-        if (pushed) messages.value.pop()
+        if (pushed && messages.value[messages.value.length - 1] === assistant) messages.value.pop()
         streamingActive.value = false
         if (streamErr && streamErr.message && !streamErr.message.includes('empty-stream') && !streamErr.message.includes('流式请求失败') && streamErr.message !== 'Failed to fetch') {
           ElMessage.warning('流式输出异常，已自动回退普通问答：' + streamErr.message)

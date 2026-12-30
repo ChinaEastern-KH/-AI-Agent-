@@ -30,7 +30,8 @@ const ACTION_LABELS = {
   COMPLETE: '维修完成',
   ARCHIVE: '归档',
   CANCEL: '取消',
-  RATE: '满意度评价'
+  RATE: '满意度评价',
+  COLLAB: '跨部门协作'
 }
 
 function roleText(roles) {
