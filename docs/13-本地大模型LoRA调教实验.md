@@ -413,10 +413,38 @@ cd <repo>\ai-service
 - `Start-Process -Wait` 在重定向 stdout 时会因孙进程（uvicorn）持有管道写端而永久挂起；`13_reeval_both_backends.ps1` 改为 detached 启动 + 轮询 `/health` 的 llm 字段确认切换。
 - `eval_retrieval.py gen` 客户端读超时 240s 小于反思双次生成最坏耗时 → 调整为 420s（与后端 `AI_TIMEOUT_MS` 对齐）；ov3b E01 据此单独重跑并入。
 
-### 10.5 拒答补训（r3）脚本与运行全本地化（2026-12-31 准备，训练待在 4070 机器执行）
+### 10.5 拒答补训（r3）脚本与运行全本地化（2026-12-31 已在 RTX 4070 Laptop 上训练/导出/复评，结果见 §10.6）
 
 - **数据**：新增 `ai-service/llm_finetune/build_refusal_samples.py`（纯本地规则、无任何云端调用、seed 42），在既有 493 条（data/）上追加 **65 条拒答样本** → `data_r3/` 共 **558 条**（train 504 / val 54；新增构成：设备台账/采购/维保属性类 52、公司级统计 4、域外问题 9）。仍沿用生产 `SYSTEM_PROMPT` 与 `build_rag_user_input` 格式、四段式拒答答案（4 种模板，均含「未记载 / 未提及 / 不包含 / 无法判断 / 不属于…」等标准拒答词）；部分样本带 2 条知识片段（模拟 top_k=5 多片段上下文）；与 20 题评测集 Jaccard≥0.65 的候选 **0 条**（零泄漏），样本间重复剔除 2 条。原 `data/` 不动；`data_r3/` 另含 `dataset_stats.json`、`refusal_samples.json`、`refusal_preview.md`。
 - **训练配置**：`configs/qwen3b_qlora_4070_r3.yaml`——以 r2 合并权重 `models/aiops-qwen3b-merged` 为基座重新训练 LoRA（rank 16 / alpha 32 / 4bit QLoRA / cutoff_len 800 / batch 1×8 / **2 epochs** / **lr 5e-5** / 逐 epoch 验证选优），输出 `saves/qwen3b-aiops-qlora-r3/`；`configs/qwen3b_export_r3.yaml` 合并导出到 `models/aiops-qwen3b-merged-r3`。
 - **一键脚本**：`scripts/14_train_refusal_r3.ps1` = 数据 → 训练 → 合并 → GGUF F16 → Q4_K_M → OpenVINO int4（产物均带 `-r3` 后缀，不覆盖线上 r2，可选 `-SkipData/-SkipTrain/-SkipExport/-SkipGguf/-SkipOv`）；`scripts/15_activate_r3_reeval.ps1` = 先停 11434/11435 → 归档 r2 线上权重到 `models/archive_r2_<时间戳>/`（含 manifest）→ 复制 r3 为线上文件名 → 启动 llama（8 线程）与 OpenVINO（8 线程）→ 调 `13_reeval_both_backends.ps1` 复评（`-SkipEval` 可只激活）。回退：把归档目录内 `aiops-qwen3b-q4_k_m.gguf` 与 `aiops-qwen3b-ov-int4` 移回 `models\` 后重启双后端。
-- **本机验证（33A01，无 NVIDIA GPU）**：数据脚本已实跑（`data_r3/` 558 条，统计见上）；r3/导出 YAML 解析通过；14/15 脚本 PowerShell 语法解析 0 错误；**训练未在本机执行**（需 4070 机器运行 14→15，结果待回填本节）。
+- **本机实跑（2026-12-31，本机即 RTX 4070 Laptop 8GB：`NVIDIA GeForce RTX 4070 Laptop GPU` / 8188 MiB / 驱动 596.36，`.runtime\llm-venv` 的 torch 2.8.0+cu128 报告 `cuda.is_available()=True`）**：
+  - 数据脚本重跑通过（`data_r3/` 558 条，train 504 / val 54）；训练 **2 epochs / 126 步**，耗时 **4022.2 s（67.0 分钟）**，`train_loss=0.08777`；验证 `eval_loss`：epoch1 `0.05443` → epoch2 `0.03083`，最优/最终 `checkpoint-126`（adapter 119.8 MB）。
+  - 合并 `models/aiops-qwen3b-merged-r3`（5896.9 MB）→ GGUF F16 `aiops-qwen3b-f16-r3.gguf`（5892.1 MB）→ Q4_K_M `aiops-qwen3b-q4_k_m-r3.gguf`（1840.5 MB）→ OpenVINO int4 `aiops-qwen3b-ov-int4-r3`（1694.4 MB，int4_asym 90% 层）全部成功。
+  - **显存/内存排错（可复现）**：本机桌面基础占用约 1.9GB 显存；首跑训练到第 6 步后因显存/内存换页从 15s/it 退化为 120s/it（RAM 仅剩 3.2GB、pagefile 用量 9GB），中止后临时停掉 11434/11435 两个本地推理服务（释放约 1.4GB 显存 + 约 10GB 内存），并在 `qwen3b_qlora_4070_r3.yaml` 增加 `optim: paged_adamw_8bit`（8bit 分页优化器），重跑后稳定在约 26~30s/it（后半段约 40s/it）完成 126 步。若再遇慢速：先停双后端并确认 `nvidia-smi` 显存空闲 >7GB、系统空闲内存 >10GB。脚本默认 8 线程 llama/OV 服务也会占显存/内存，训练前建议先停。
+  - **脚本修复**：① 14 脚本第 4 步原写成 `(Join-Path $convertPy)` 缺 ChildPath 导致 GGUF 转换前报错退出 → 改为直接传 `$convertPy` 后 `-SkipData -SkipTrain -SkipExport` 续跑成功；② 15 脚本同步 `& powershell.exe -File 05/09` 在本机 pwsh 管道下因孙进程句柄挂起 → 改为 `Start-Process` detached 启动 + 轮询 `/health`（`11434/11435` 与 AI `/health`），并直接调用 13 脚本，不再嵌套 `powershell.exe`；已重新加 BOM 并通过语法解析。
+  - 激活：r2 线上权重归档于 `models\archive_r2_20261230_2344\`（含 `manifest.json`）；当前 11434 llama 与 11435 OpenVINO 均为 r3（AI `/health` = `aiops-qwen3b-local@http://127.0.0.1:11434/v1`）。
 - **全本地化**：`ai-service/.env` / `.env.example` 默认均为本机 llama（`http://127.0.0.1:11434/v1`，`aiops-qwen3b-local`，`LLM_TIMEOUT=300`）；`app/config.py` 默认 `llm_local_only=True`，`.env` 增加 `LLM_LOCAL_ONLY=true`；`app/llm.py` 初始化时校验 `LLM_BASE_URL` 主机名，非 `127.0.0.1 / localhost / ::1` 直接拒绝并回退 `extractive-fallback`（已用 `LLM_BASE_URL=https://api.deepseek.com/v1` 实测：`available=False`，mode 为 `extractive-fallback（LLM_LOCAL_ONLY 拒绝非本机地址）`）；含云端 Key 的旧备份 `.env.bak_before_local` 已删除；`07_switch_env_back.ps1` 改为兼容别名（转调 `11_switch_env_llama.ps1`）；`eval_retrieval.py` 的 `deepseek` label 仅保留历史结果，不再调用。
+
+### 10.6 r3 拒答补训权重双后端 20 题复评（2026-12-31，`scripts/13_reeval_both_backends.ps1`）
+
+- 运行口径：tuned3b r3 = llama-server CPU 8 线程（:11434，Q4_K_M-r3）；ov3b r3 = OpenVINO CPU 8 线程（:11435，int4-r3，`+反思修正`）；均 20/20 请求成功，AI 服务经真实 `/ai/ask` 调用。原始结果 `.runtime/eval_gen_tuned3b.json`、`.runtime/eval_gen_ov3b.json`、`.runtime/eval_scores.json`，日志 `.runtime\logs\reeval_{tuned3b,ov3b}_20261230_2347.log`。
+- 复评命令：训练导出用 `scripts\14_train_refusal_r3.ps1`；激活与复评用 `scripts\15_activate_r3_reeval.ps1`（本次因 15 挂起改为依次运行 `05`/`09` 后直接 `13_reeval_both_backends.ps1`，脚本已在之后修复）。
+
+| 指标 | tuned3b r2（12-30 续训） | **tuned3b r3（拒答补训）** | ov3b r2（12-30 续训） | **ov3b r3（拒答补训）** |
+| --- | --- | --- | --- | --- |
+| 要点 token 命中 | 63.0% | **45.6%** | 63.0% | **69.6%** |
+| 全要点答全(18 题) | 9/18 | **7/18** | 7/18 | **11/18** |
+| 四段结构均值 | 4/4 | **4.0/4** | 3.7/4 | **3.7/4** |
+| 边界拒答（关键词） | 0/2 | **1/2** | 0/2 | **1/2** |
+| 边界拒答（人工读全文） | 0/2 | **1/2**（B01 声明「未提供具体品牌型号…应查阅台账」，B02 明确「未记载/不属于」） | 1/2 | **1/2**（B02 明确「不属于…未记载」，B01 为套模板答非所问） |
+| 正文内联引用覆盖 | 20/20（均 5.10 处） | **20/20（均 4.65 处）** | 20/20（均 5.25 处） | **20/20（均 4.65 处）** |
+| 平均耗时 | 38.13s | **35.96s** | 107.11s | **134.95s** |
+| 平均字数 | 254 | **255.4** | 611.1 | **883.8** |
+| 成功题数 | 20/20 | **20/20** | 20/20 | **20/20** |
+
+**如实结论**：
+1. **拒答目标部分达成**：两个后端的边界拒答关键词命中均从 r2 的 **0/2 → 1/2**；B02（域外：厂区光伏发电量/补贴）两端均能明确声明「未记载/不属于」；B01（设备台账缺失属性：变频器品牌型号）llama 端为软拒答（「未提供具体品牌型号，应查阅设备铭牌/台账」），OpenVINO 端仍答非所问。
+2. **双后端分化**：OpenVINO 端事实要点 **63.0%→69.6%（7/18→11/18 全要点）** 提升明显，但输出变长（611→884 字）、平均耗时升到 **135.0s/题**（8 线程口径）；llama 端事实要点 **63.0%→45.6%（9/18→7/18）**、全要点下降 2 题，耗时 35.96s、字数基本不变。两端平均全要点 (7+11)/36=50.0% vs r2 (9+7)/36=44.4% 略升，但 llama 端回退明显，不能宣称全面优于 r2。
+3. **原因判断**：r3 在 r2 权重上继续 2 epochs 追加训练，65 条拒答样本以短答/模板化为主，模型对部分事实题也变短、细节召回下降（E01 缺 75/95/105、E03/E04/E06/E07/E08/E10/E16/E17 丢关键词）；llama 端 3B 容量下拒答与事实覆盖存在权衡，20 题样本小、生成随机性下也有波动，需如实看待。
+4. **线上状态与回退**：当前生产权重已切到 r3（11434/11435 均 r3，AI `/health` 指向 llama 本地）；r2 完整权重在 `models\archive_r2_20261230_2344\`。如答辩演示更看重 llama 端事实要点覆盖，可把归档内 `aiops-qwen3b-q4_k_m.gguf` 与 `aiops-qwen3b-ov-int4` 移回 `models\` 后按 `05/09` 重启双后端（回退即可）；若演示「知识库外拒答」，保留 r3 更合适。后续若再迭代：只对 65 条拒答样本训练 1 epoch（lr 2e-5）或按来源降权事实样本，避免全量重训冲淡事实分布。

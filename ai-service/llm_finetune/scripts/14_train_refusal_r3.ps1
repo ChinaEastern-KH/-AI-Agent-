@@ -89,7 +89,7 @@ if ($SkipGguf) {
     Assert-File $pyLlm '请确认 .runtime\llm-venv 存在'
     Assert-File $convertPy '缺少 llama.cpp 源码 convert_hf_to_gguf.py'
     Assert-File $quantizeExe '缺少 llama-quantize.exe'
-    & $pyLlm (Join-Path $convertPy) $mergedR3 --outfile $f16R3 --outtype f16 2>&1 | Tee-Object -FilePath (Join-Path $LogDir 'r3_convert_gguf.log')
+    & $pyLlm $convertPy $mergedR3 --outfile $f16R3 --outtype f16 2>&1 | Tee-Object -FilePath (Join-Path $LogDir 'r3_convert_gguf.log')
     if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] GGUF 转换失败' -ForegroundColor Red; exit 1 }
     & $quantizeExe $f16R3 $q4R3 Q4_K_M 2>&1 | Tee-Object -FilePath (Join-Path $LogDir 'r3_quantize_gguf.log')
     if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] GGUF 量化失败' -ForegroundColor Red; exit 1 }

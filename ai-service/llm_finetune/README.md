@@ -4,7 +4,7 @@
 
 > **2026-12-29 状态：已在 RTX 4070 Laptop（8GB）上端到端实跑完成**（训练 30 分 42 秒 / 152 步，无 OOM；合并 5896.9MB → F16 5892.1MB → Q4_K_M 1840.5MB；llama-server 本地部署成功；`tuned3b` 20/20 题成功，要点命中 45.6%、四段 4.0/4、正文内联引用 20/20、边界拒答 2/2、平均 32.37 s/题，详见 `docs/13` 第 6 节）。
 > **2026-12-30 续训**：追加 164 条工厂开源数据 → 493 条（3 epochs / 168 步），双后端复评见 `docs/13` §10（边界拒答回归 0/2）。
-> **2026-12-31 全本地化 + r3 拒答补训脚本**：`ai-service` 运行配置只连本机推理服务（`LLM_LOCAL_ONLY=true`，非本机地址直接拒绝并回退抽取式），云端 DeepSeek 仅保留为历史对比数据；新增 `build_refusal_samples.py`（493→558 条，追加 65 条拒答）与 r3 流程脚本 `14_train_refusal_r3.ps1` / `15_activate_r3_reeval.ps1`（见 §11，待在 4070 机器执行）。
+> **2026-12-31 全本地化 + r3 拒答补训脚本**：`ai-service` 运行配置只连本机推理服务（`LLM_LOCAL_ONLY=true`，非本机地址直接拒绝并回退抽取式），云端 DeepSeek 仅保留为历史对比数据；新增 `build_refusal_samples.py`（493→558 条，追加 65 条拒答）与 r3 流程脚本 `14_train_refusal_r3.ps1` / `15_activate_r3_reeval.ps1`（**已在 RTX 4070 Laptop 上完成训练/导出/双后端复评，见 §11**）。
 
 > 注意区分：`ai-service/finetune/` 与 `models/lora_adapter*.npz` 是 **Embedding 向量模型** 的 LoRA 适配器；本目录是 **生成式大模型 LLM** 的 SFT/QLoRA，两者不是同一件事。
 
@@ -297,9 +297,9 @@ powershell -ExecutionPolicy Bypass -File $s -SelfTest
 
 ---
 
-## 11. 拒答补训 r3 与全本地化（2026-12-31 准备，待在 4070 机器执行）
+## 11. 拒答补训 r3 与全本地化（2026-12-31 已在 RTX 4070 Laptop 8GB 实跑完成）
 
-针对 `docs/13` §10.3 的「边界拒答回归」（12-30 续训后 tuned3b 0/2、ov3b 0/2），已补齐可一键执行的 r3 流程（本机 33A01 无 NVIDIA GPU，训练需在 4070 机器执行）：
+针对 `docs/13` §10.3 的「边界拒答回归」（12-30 续训后 tuned3b 0/2、ov3b 0/2），补齐并执行了 r3 流程（本机即 RTX 4070 Laptop 8GB，CUDA 可用；训练前需临时停 11434/11435 释放约 1.4GB 显存与约 10GB 内存，配置已加 `optim: paged_adamw_8bit`）：
 
 ```powershell
 cd E:\PythonProject5\-AI-Agent-\ai-service\llm_finetune
@@ -311,5 +311,6 @@ powershell -ExecutionPolicy Bypass -File scripts\15_activate_r3_reeval.ps1
 
 - **数据**（`build_refusal_samples.py`，纯本地规则、seed 42）：493 → **558 条**（train 504 / val 54），新增 **65 条拒答**（设备/台账/采购/维保属性类 52、公司级统计 4、域外问题 9）；含 4 种拒答答案模板、部分样本带 2 条知识片段（贴近生产多片段上下文），与 20 题评测集 Jaccard ≥0.65 的样本 0 条（防泄漏），与既有样本重复剔除 2 条。产物 `data_r3/`（`train.json`、`val.json`、`dataset_info.json`、`dataset_stats.json`、`refusal_samples.json`、`refusal_preview.md`），原 `data/` 不动。
 - **训练**（`configs/qwen3b_qlora_4070_r3.yaml`）：以 r2 合并权重 `models/aiops-qwen3b-merged` 为基座重新训练 LoRA（rank 16，2 epochs，lr 5e-5，cutoff_len 800，4bit QLoRA），输出 `saves/qwen3b-aiops-qlora-r3/`；导出 `configs/qwen3b_export_r3.yaml` → `models/aiops-qwen3b-merged-r3` → `aiops-qwen3b-f16-r3.gguf` → `aiops-qwen3b-q4_k_m-r3.gguf` → `aiops-qwen3b-ov-int4-r3/`。
-- **激活与复评**（`15_activate_r3_reeval.ps1`）：先停 11434/11435 再归档 r2 线上权重（`models\archive_r2_<时间戳>\` + `manifest.json`），复制 r3 为线上文件名，启动 llama（8 线程）与 OpenVINO（8 线程），再调用 `13_reeval_both_backends.ps1` 得到 tuned3b/ov3b 结果；回退时把归档目录里的 `aiops-qwen3b-q4_k_m.gguf` 与 `aiops-qwen3b-ov-int4` 移回 `models\` 并重启两个服务即可。
+- **激活与复评**（`15_activate_r3_reeval.ps1`）：先停 11434/11435 再归档 r2 线上权重（`models\archive_r2_<时间戳>\` + `manifest.json`），复制 r3 为线上文件名，启动 llama（8 线程）与 OpenVINO（8 线程），再调用 `13_reeval_both_backends.ps1` 得到 tuned3b/ov3b 结果；回退时把归档目录里的 `aiops-qwen3b-q4_k_m.gguf` 与 `aiops-qwen3b-ov-int4` 移回 `models\` 并重启两个服务即可。**实跑修正**：14 脚本原 `(Join-Path $convertPy)` 缺 ChildPath 已修；15 脚本同步调用 `powershell.exe -File 05/09` 在 pwsh 管道下会挂起，已改为 detached `Start-Process` + 轮询 `/health`。
+- **实跑结果（2026-12-31）**：数据 558 条；训练 2 epochs / 126 步 / **4022.2 s（67.0 分钟）**，train_loss 0.08777，eval_loss 0.05443→**0.03083**（best checkpoint-126）；合并 5896.9MB → F16 5892.1MB → Q4_K_M 1840.5MB → OV int4 1694.4MB；r2 归档 `models\archive_r2_20261230_2344`。20 题双后端：**tuned3b r3** 要点 45.6%（7/18）、四段 4.0/4、内联 20/20（4.65）、边界关键词 **1/2**、35.96s、255 字；**ov3b r3** 要点 **69.6%（11/18）**、四段 3.7/4、内联 20/20（4.65）、边界 **1/2**、134.95s、884 字（均 20/20 成功）。如实结论：拒答由 0/2 升到 1/2（B02 明确、B01 llama 软拒答/OV 未声明）；OV 事实要点 +4 题全要点，但 llama 9/18→7/18 回退、OV 耗时与字数上升；详见 `docs/13` §10.6、`docs/14` §7。
 - **全本地化**：`ai-service/.env` 与 `.env.example` 默认均为本机 llama（`127.0.0.1:11434/v1`），新增 `LLM_LOCAL_ONLY=true`——`app/llm.py` 检测到非本机地址（127.0.0.1 / localhost / ::1 之外）会拒绝并回退 `extractive-fallback`；含云端 Key 的旧备份 `.env.bak_before_local` 已删除；`07_switch_env_back.ps1` 改为兼容别名（等价 11）。

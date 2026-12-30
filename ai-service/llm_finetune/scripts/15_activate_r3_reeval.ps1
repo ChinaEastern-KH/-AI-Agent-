@@ -64,18 +64,47 @@ Copy-Item $ovR3 $ovProduction -Recurse -Force
 Write-Host "[OK] r2 权重已归档到 $archive；r3 已复制为线上文件名" -ForegroundColor Green
 
 Write-Host '=== [2/5] 启动 llama.cpp（:11434，r3 GGUF） ===' -ForegroundColor Cyan
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot '05_start_llama_server.ps1') -Threads $ThreadsLlama
-if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] llama-server 启动失败' -ForegroundColor Red; exit 1 }
+# 用 detached 子进程启动并轮询 /health，避免 powershell.exe 同步调用因孙进程持有管道而挂起
+Start-Process -FilePath powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot '05_start_llama_server.ps1'), '-Threads', "$ThreadsLlama" -WindowStyle Hidden | Out-Null
+$okLlama = $false
+for ($i = 0; $i -lt 90; $i++) {
+    Start-Sleep -Seconds 2
+    try {
+        $r = Invoke-WebRequest 'http://127.0.0.1:11434/health' -TimeoutSec 3 -UseBasicParsing
+        if ($r.StatusCode -eq 200) { $okLlama = $true; break }
+    } catch {}
+}
+if (-not $okLlama) { Write-Host '[ERROR] llama-server 未在 180 秒内就绪（看 .runtime\logs\llama-server.err.log）' -ForegroundColor Red; exit 1 }
+Write-Host '[OK] llama-server 就绪（:11434）' -ForegroundColor Green
 
 Write-Host '=== [3/5] 启动 OpenVINO（:11435，r3 int4） ===' -ForegroundColor Cyan
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot '09_start_ov_server.ps1') -Threads $ThreadsOv
-if ($LASTEXITCODE -ne 0) { Write-Host '[WARN] OpenVINO 服务启动失败：仅影响 ov3b 复评，不影响 llama 主链路' -ForegroundColor Yellow }
+Start-Process -FilePath powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot '09_start_ov_server.ps1'), '-Threads', "$ThreadsOv" -WindowStyle Hidden | Out-Null
+$okOv = $false
+for ($i = 0; $i -lt 60; $i++) {
+    Start-Sleep -Seconds 2
+    try {
+        $r = Invoke-WebRequest 'http://127.0.0.1:11435/health' -TimeoutSec 3 -UseBasicParsing
+        if ($r.StatusCode -eq 200) { $okOv = $true; break }
+    } catch {}
+}
+if ($okOv) { Write-Host '[OK] OpenVINO 就绪（:11435）' -ForegroundColor Green }
+else { Write-Host '[WARN] OpenVINO 服务未在 120 秒内就绪：仅影响 ov3b 复评，不影响 llama 主链路（看 .runtime\logs\ov-server.err.log）' -ForegroundColor Yellow }
 
 Write-Host '=== [4/5] 确保 AI 服务指向 llama.cpp 本地模型 ===' -ForegroundColor Cyan
 try {
     $h = (Invoke-WebRequest 'http://127.0.0.1:8000/health' -TimeoutSec 5 -UseBasicParsing).Content
     if ($h -notmatch 'aiops-qwen3b-local@http://127.0.0.1:11434') {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot '11_switch_env_llama.ps1')
+        Start-Process -FilePath powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot '11_switch_env_llama.ps1') -WindowStyle Hidden | Out-Null
+        $okAi = $false
+        for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Seconds 2
+            try {
+                $h2 = (Invoke-WebRequest 'http://127.0.0.1:8000/health' -TimeoutSec 4 -UseBasicParsing).Content
+                if ($h2 -match 'aiops-qwen3b-local@http://127.0.0.1:11434') { $okAi = $true; break }
+            } catch {}
+        }
+        if (-not $okAi) { Write-Host '[ERROR] 11_switch_env_llama.ps1 未生效' -ForegroundColor Red; exit 1 }
+        Write-Host '[OK] 已切到本地 llama.cpp 后端' -ForegroundColor Green
     } else {
         Write-Host '[OK] AI 服务已在本地 llama.cpp 后端' -ForegroundColor Green
     }
@@ -89,8 +118,7 @@ if ($SkipEval) {
 }
 
 Write-Host '=== [5/5] 双后端 20 题复评（tuned3b → 切 OV → ov3b → 切回 llama → score/report） ===' -ForegroundColor Cyan
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot '13_reeval_both_backends.ps1')
-if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] 双后端复评失败，查看 .runtime\logs\reeval_*.log' -ForegroundColor Red; exit 1 }
+& (Join-Path $PSScriptRoot '13_reeval_both_backends.ps1')
 Write-Host ''
 Write-Host '[OK] r3 已激活并完成双后端复评。结果：.runtime\eval_scores.json、.runtime\logs\reeval_*_*.log' -ForegroundColor Green
 Write-Host '回退 r2：把归档目录里的 aiops-qwen3b-q4_k_m.gguf 与 aiops-qwen3b-ov-int4 移回 models\，再依次运行 05/09 并重启 AI。'

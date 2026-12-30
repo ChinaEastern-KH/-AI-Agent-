@@ -45,6 +45,8 @@ overwrite_output_dir: true
 report_to: none
 
 ### train
+# 8GB 显存 + 桌面占用约 1.9GB：优化器用 8bit 分页版，比默认 adamw_torch 省约 0.3GB 显存
+optim: paged_adamw_8bit
 per_device_train_batch_size: 1
 per_device_eval_batch_size: 1
 gradient_accumulation_steps: 8
