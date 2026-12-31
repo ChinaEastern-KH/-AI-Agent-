@@ -1,5 +1,6 @@
 package com.cup.aiops.controller;
 
+import com.cup.aiops.common.BusinessException;
 import com.cup.aiops.common.RequireRole;
 import com.cup.aiops.common.Result;
 import com.cup.aiops.dto.AiAskRequest;
@@ -8,13 +9,18 @@ import com.cup.aiops.dto.GraphQueryRequest;
 import com.cup.aiops.entity.AiConversation;
 import com.cup.aiops.service.AiService;
 import com.cup.aiops.service.LearningService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
 
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+@Slf4j
 @RestController
 @RequestMapping("/api/ai")
 @RequiredArgsConstructor
@@ -22,6 +28,7 @@ public class AiController {
 
     private final AiService aiService;
     private final LearningService learningService;
+    private final ObjectMapper objectMapper;
 
     /** 对 AI 回答反馈（采纳/纠正/无用），反馈同步进入待训练样本池 */
     @PostMapping("/messages/{messageId}/feedback")
@@ -46,7 +53,17 @@ public class AiController {
             try {
                 aiService.askStream(req, uid, isAdmin, out);
             } catch (Exception e) {
-                // 错误尽量通过 SSE error 事件返回，避免连接直接断开无提示
+                // 流已开始后无法再改 HTTP 状态，统一写 SSE error 事件，避免客户端收到空响应无从判断
+                log.warn("AI 流式问答异常中断：{}", e.getMessage());
+                try {
+                    Map<String, Object> ev = new LinkedHashMap<>();
+                    ev.put("type", "error");
+                    ev.put("message", e instanceof BusinessException ? e.getMessage() : "AI 诊断服务处理异常，请稍后重试");
+                    out.write(("data: " + objectMapper.writeValueAsString(ev) + "\n\n").getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                } catch (Exception ignored) {
+                    // 连接已断开，忽略
+                }
             }
         };
         return org.springframework.http.ResponseEntity.ok()

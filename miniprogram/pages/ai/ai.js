@@ -75,6 +75,9 @@ Page({
     if (!p || !this.data.devices.length) return
     const idx = this.data.devices.findIndex((d) => String(d.id) === String(p.deviceId))
     this.setData({
+      // 从工单“辅助诊断”进入时开启新会话，避免预填问题被追加到上一次会话或旧工单关联会话中
+      messages: [],
+      conversationId: null,
       question: p.q || '',
       deviceIndex: idx >= 0 ? idx + 1 : 0,
       workOrderId: p.orderId || null
@@ -223,7 +226,8 @@ Page({
         }
       }, { timeout: 240000 })
 
-      if (streamError) throw new Error(streamError)
+      // 只有“没有拿到任何可用内容”时才回退普通请求；若 error 事件之后服务端已降级补发 done，则直接采用该回答
+      if (streamError && !doneRes && !streamedText) throw new Error(streamError)
       if (!doneRes && !streamedText) {
         throw new Error('empty stream')
       }
@@ -246,8 +250,8 @@ Page({
         })
         this.scrollBottom()
       } catch (err) {
-        // 弱网兜底：清掉未完成的占位消息，并把问题回填到输入框，避免用户重新输入
-        this.setData({ messages: this.data.messages.slice(0, streamIdx), question: this.data.question || text })
+        // 弱网兜底：清掉未完成的占位消息与本次用户消息，并把问题回填到输入框，避免重复气泡或用户重新输入
+        this.setData({ messages: this.data.messages.slice(0, Math.max(0, streamIdx - 1)), question: this.data.question || text })
         wx.showToast({ title: '网络不稳定，问题已保留，请稍后重试', icon: 'none' })
       }
     } finally {

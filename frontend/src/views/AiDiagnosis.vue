@@ -256,6 +256,8 @@ async function loadConversations() {
 
 async function openConv(id) {
   currentConvId.value = id
+  // 打开历史会话时清除从工单页带入的关联工单，避免后续追问把历史会话错误挂到别的工单上
+  workOrderId.value = null
   messages.value = []
   try {
     const list = await getAiMessages(id)
@@ -357,6 +359,7 @@ async function ask(preset) {
         meta: {}
       }
       let pushed = false
+      let streamError = ''
       const ensurePushed = () => {
         if (!pushed) { messages.value.push(assistant); pushed = true }
       }
@@ -401,20 +404,25 @@ async function ask(preset) {
                 currentConvId.value = ev.conversationId || currentConvId.value
                 loadConversations()
               } else if (ev.type === 'error') {
-                throw new Error(ev.message || '流式生成失败')
+                // 不立即中断读取：后端/上游可能随后降级并补发完整回答；等流结束后再决定是否回退普通问答
+                streamError = ev.message || '流式生成失败'
               }
             }
           }
         )
-        if (assistant.content) return
+        if (assistant.content) {
+          if (streamError) ElMessage.warning('流式生成出现异常，已保留服务端返回的内容：' + streamError)
+          return
+        }
         // 若流结束仍无内容则回退非流式
         if (pushed) messages.value.pop()
         streamingActive.value = false
-        throw new Error('empty-stream')
+        throw new Error(streamError || 'empty-stream')
       } catch (streamErr) {
         // 已收到部分流内容时不再重复追加；尚未出字则自动回退非流式接口
         if (pushed && assistant.content) {
           assistant.meta.durationMs = assistant.meta.durationMs || '中断'
+          if (streamErr && streamErr.message) ElMessage.warning('流式输出中断，已保留已生成内容')
           return
         }
         if (pushed && messages.value[messages.value.length - 1] === assistant) messages.value.pop()
@@ -446,8 +454,10 @@ async function ask(preset) {
     currentConvId.value = res.conversationId
     loadConversations()
   } catch (e) {
-    ElMessage.error('AI 诊断暂不可用：网络不稳定或本地 AI 服务未响应，请稍后重试（工单、台账等业务功能不受影响）')
+    ElMessage.error(e && e.message ? 'AI 诊断失败：' + e.message : 'AI 诊断暂不可用：网络不稳定或本地 AI 服务未响应，请稍后重试（工单、台账等业务功能不受影响）')
     messages.value.pop()
+    // 失败时把问题恢复到输入框，避免用户重新输入
+    if (!question.value.trim()) question.value = q
   } finally {
     asking.value = false
     streamingActive.value = false

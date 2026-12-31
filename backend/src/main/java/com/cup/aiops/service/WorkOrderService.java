@@ -517,15 +517,8 @@ public class WorkOrderService {
         order.setArchivedAt(now);
         order.setUpdatedAt(now);
         workOrderMapper.updateById(order);
-        // 只有当该设备没有其它「维修中」工单、且设备确实处于维修中时才恢复为正常，避免误覆盖
-        Device device = deviceMapper.selectById(order.getDeviceId());
-        Long otherRepairing = workOrderMapper.selectCount(new LambdaQueryWrapper<WorkOrder>()
-                .eq(WorkOrder::getDeviceId, order.getDeviceId())
-                .eq(WorkOrder::getStatus, "维修中")
-                .ne(WorkOrder::getId, id));
-        if (device != null && "维修中".equals(device.getStatus()) && otherRepairing == 0) {
-            updateDeviceStatus(order.getDeviceId(), "正常");
-        }
+        // 仅当该设备不存在其它在办工单（待派单/待接单/维修中/待验收）且设备确实处于维修中时才恢复为正常，避免多工单场景误覆盖
+        restoreDeviceIfIdle(order.getDeviceId(), id);
         addLog(id, "ARCHIVE", "验收通过，工单归档", now);
         // 归档后自动沉淀一条设备维保记录，进入设备健康档案与全生命周期时间线
         try {
@@ -570,9 +563,25 @@ public class WorkOrderService {
         order.setCancelReason(StringUtils.hasText(reason) ? reason : "调度员取消工单");
         order.setUpdatedAt(now);
         workOrderMapper.updateById(order);
+        // 取消在办工单后同样重新判断设备是否还有其它在办工单，避免设备长期停留在「维修中」
+        restoreDeviceIfIdle(order.getDeviceId(), id);
         addLog(id, "CANCEL", "取消工单：" + order.getCancelReason(), now);
         dashboardService.evictCache();
         return detail(id);
+    }
+
+    /** 设备无其它在办工单时，从「维修中」恢复为「正常」 */
+    private void restoreDeviceIfIdle(Long deviceId, Long excludeOrderId) {
+        if (deviceId == null) return;
+        Device device = deviceMapper.selectById(deviceId);
+        if (device == null || !"维修中".equals(device.getStatus())) return;
+        Long otherActive = workOrderMapper.selectCount(new LambdaQueryWrapper<WorkOrder>()
+                .eq(WorkOrder::getDeviceId, deviceId)
+                .in(WorkOrder::getStatus, List.of("待派单", "待接单", "维修中", "待验收"))
+                .ne(WorkOrder::getId, excludeOrderId));
+        if (otherActive == 0) {
+            updateDeviceStatus(deviceId, "正常");
+        }
     }
 
     private String normalizeUrgency(String urgency) {

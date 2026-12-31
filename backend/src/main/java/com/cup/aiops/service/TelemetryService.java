@@ -63,12 +63,15 @@ public class TelemetryService {
         t.setCreatedAt(LocalDateTime.now());
         telemetryMapper.insert(t);
 
-        // 同步最新快照（device_metric 保持每设备每指标一条最新值）
+        // 同步最新快照（device_metric 保持每设备每指标一条最新读数；乱序到达的旧时间点只入历史，不回退快照）
+        boolean snapshotUpdated = true;
         DeviceMetric latest = metricMapper.selectOne(new LambdaQueryWrapper<DeviceMetric>()
                 .eq(DeviceMetric::getDeviceId, device.getId())
                 .eq(DeviceMetric::getMetricKey, key)
                 .orderByDesc(DeviceMetric::getId).last("LIMIT 1"));
-        if (latest == null) {
+        if (latest != null && latest.getCollectedAt() != null && at.isBefore(latest.getCollectedAt())) {
+            snapshotUpdated = false;
+        } else if (latest == null) {
             DeviceMetric m = new DeviceMetric();
             m.setDeviceId(device.getId());
             m.setMetricKey(key);
@@ -94,6 +97,7 @@ public class TelemetryService {
         out.put("unit", t.getUnit());
         out.put("collectedAt", at);
         out.put("source", t.getSource());
+        out.put("snapshotUpdated", snapshotUpdated);
         return out;
     }
 

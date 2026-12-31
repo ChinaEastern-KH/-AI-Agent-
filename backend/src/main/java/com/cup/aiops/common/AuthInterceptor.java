@@ -17,6 +17,20 @@ public class AuthInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        // 上一轮请求若在 preHandle 阶段抛异常，afterCompletion 不会被调用；这里先彻底清理，避免线程复用时串租户/串身份
+        AuthContext.clear();
+        TenantContext.clear();
+        try {
+            return doPreHandle(request, response, handler);
+        } catch (RuntimeException | Error e) {
+            // preHandle 抛异常时 Spring 不会回调 afterCompletion，必须在此清理 ThreadLocal
+            AuthContext.clear();
+            TenantContext.clear();
+            throw e;
+        }
+    }
+
+    private boolean doPreHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
         if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
             return true;
         }

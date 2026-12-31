@@ -4,13 +4,23 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.cup.aiops.common.BusinessException;
 import com.cup.aiops.common.PageResult;
+import com.cup.aiops.entity.AlertRecord;
 import com.cup.aiops.entity.Device;
 import com.cup.aiops.entity.DeviceCategory;
+import com.cup.aiops.entity.DeviceMaintenanceRecord;
 import com.cup.aiops.entity.DeviceMetric;
+import com.cup.aiops.entity.DeviceRiskAlert;
+import com.cup.aiops.entity.DeviceTelemetry;
+import com.cup.aiops.entity.RiskFeedback;
 import com.cup.aiops.entity.WorkOrder;
+import com.cup.aiops.mapper.AlertRecordMapper;
 import com.cup.aiops.mapper.DeviceCategoryMapper;
+import com.cup.aiops.mapper.DeviceMaintenanceRecordMapper;
 import com.cup.aiops.mapper.DeviceMapper;
 import com.cup.aiops.mapper.DeviceMetricMapper;
+import com.cup.aiops.mapper.DeviceRiskAlertMapper;
+import com.cup.aiops.mapper.DeviceTelemetryMapper;
+import com.cup.aiops.mapper.RiskFeedbackMapper;
 import com.cup.aiops.mapper.WorkOrderMapper;
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.EncodeHintType;
@@ -38,6 +48,11 @@ public class DeviceService {
     private final DeviceMapper deviceMapper;
     private final DeviceCategoryMapper categoryMapper;
     private final DeviceMetricMapper metricMapper;
+    private final DeviceTelemetryMapper telemetryMapper;
+    private final DeviceMaintenanceRecordMapper maintenanceRecordMapper;
+    private final DeviceRiskAlertMapper riskAlertMapper;
+    private final AlertRecordMapper alertRecordMapper;
+    private final RiskFeedbackMapper riskFeedbackMapper;
     private final WorkOrderMapper workOrderMapper;
     private final DashboardService dashboardService;
 
@@ -150,6 +165,7 @@ public class DeviceService {
         }
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public void delete(Long id) {
         if (deviceMapper.selectById(id) == null) {
             throw new BusinessException("设备不存在");
@@ -157,6 +173,16 @@ public class DeviceService {
         Long cnt = workOrderMapper.selectCount(new LambdaQueryWrapper<WorkOrder>().eq(WorkOrder::getDeviceId, id));
         if (cnt > 0) {
             throw new BusinessException("该设备存在关联工单，禁止删除；如设备退出使用请将状态改为停用");
+        }
+        // 设备全生命周期历史（遥测/告警/维保/风险记录/运行参数）必须保留审计链，有记录时禁止物理删除，只能停用/报废
+        long related = metricMapper.selectCount(new LambdaQueryWrapper<DeviceMetric>().eq(DeviceMetric::getDeviceId, id))
+                + telemetryMapper.selectCount(new LambdaQueryWrapper<DeviceTelemetry>().eq(DeviceTelemetry::getDeviceId, id))
+                + maintenanceRecordMapper.selectCount(new LambdaQueryWrapper<DeviceMaintenanceRecord>().eq(DeviceMaintenanceRecord::getDeviceId, id))
+                + riskAlertMapper.selectCount(new LambdaQueryWrapper<DeviceRiskAlert>().eq(DeviceRiskAlert::getDeviceId, id))
+                + alertRecordMapper.selectCount(new LambdaQueryWrapper<AlertRecord>().eq(AlertRecord::getDeviceId, id))
+                + riskFeedbackMapper.selectCount(new LambdaQueryWrapper<RiskFeedback>().eq(RiskFeedback::getDeviceId, id));
+        if (related > 0) {
+            throw new BusinessException("该设备存在遥测、告警、维保或风险等历史记录，禁止删除；如设备退出使用请将状态改为停用或报废");
         }
         deviceMapper.deleteById(id);
         dashboardService.evictCache();

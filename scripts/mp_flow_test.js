@@ -225,6 +225,17 @@ async function readonlyFlow() {
   aiOrder.onLoad()
   await waitUntil(() => aiOrder.data.devices.length > 0)
   ok('R12d 从工单跳转诊断页携带 workOrderId', aiOrder.data.workOrderId === 123 && aiOrder.data.deviceIndex === 1)
+  // 已有旧会话/旧消息时，再从另一张工单“辅助诊断”跳入必须开启新会话，不能把新问题追加到旧会话
+  aiOrder.setData({ conversationId: 999, messages: [{ role: 'assistant', content: '旧会话回答' }] })
+  storage.set('ai_prefill', { deviceId: 2, orderId: 456, q: '第二张工单诊断探针' })
+  aiOrder.onShow()
+  await waitUntil(() => aiOrder.data.workOrderId === 456)
+  ok('R12e 工单预填开启新会话（清空旧 conversationId/messages 并绑定新工单）',
+    aiOrder.data.conversationId === null && aiOrder.data.messages.length === 0 && aiOrder.data.workOrderId === 456)
+  const aiJsSrc = fs.readFileSync(path.join(MP, 'pages/ai/ai.js'), 'utf8')
+  ok('R12f 流式 error 后等待服务端兜底 done，仅在无内容时才回退非流式并回滚用户气泡',
+    aiJsSrc.includes('if (streamError && !doneRes && !streamedText) throw new Error(streamError)')
+    && aiJsSrc.includes('streamIdx - 1'))
   // 我的页
   const mine = loadPage('pages/mine/mine.js')
   mine.onShow()

@@ -148,7 +148,10 @@ public class AlertService {
         Map<Long, List<WorkOrder>> recentOrdersByDevice = new HashMap<>();
         if (needFreq) {
             for (WorkOrder o : workOrderMapper.selectList(new LambdaQueryWrapper<WorkOrder>()
-                    .ge(WorkOrder::getCreatedAt, freqWindowStart).ne(WorkOrder::getStatus, "已取消"))) {
+                    .ge(WorkOrder::getCreatedAt, freqWindowStart).ne(WorkOrder::getStatus, "已取消")
+                    // 预防性维护工单由风险提醒派生，不计入故障次数，避免“处置风险→故障次数上涨→再触发预警”的循环
+                    .and(w -> w.isNull(WorkOrder::getFaultType).or().ne(WorkOrder::getFaultType, "预防性维护"))
+                    .and(w -> w.isNull(WorkOrder::getSourceType).or().ne(WorkOrder::getSourceType, "RISK_ALERT")))) {
                 recentOrdersByDevice.computeIfAbsent(o.getDeviceId(), k -> new ArrayList<>()).add(o);
             }
         }

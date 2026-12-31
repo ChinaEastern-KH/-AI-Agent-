@@ -8,9 +8,13 @@ import com.cup.aiops.dto.AiAskRequest;
 import com.cup.aiops.entity.AiConversation;
 import com.cup.aiops.entity.AiFeedback;
 import com.cup.aiops.entity.AiMessage;
+import com.cup.aiops.entity.LearningSample;
+import com.cup.aiops.entity.WorkOrder;
 import com.cup.aiops.mapper.AiConversationMapper;
 import com.cup.aiops.mapper.AiFeedbackMapper;
 import com.cup.aiops.mapper.AiMessageMapper;
+import com.cup.aiops.mapper.LearningSampleMapper;
+import com.cup.aiops.mapper.WorkOrderMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -38,6 +42,8 @@ public class AiService {
     private final AiConversationMapper conversationMapper;
     private final AiMessageMapper messageMapper;
     private final AiFeedbackMapper feedbackMapper;
+    private final LearningSampleMapper learningSampleMapper;
+    private final WorkOrderMapper workOrderMapper;
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
 
@@ -56,6 +62,8 @@ public class AiService {
                 throw new BusinessException(403, "无权在该会话中提问");
             }
         }
+        // 校验关联工单：防止把无权访问/已取消/不存在的工单写入会话，避免存档时经验卡引用到被污染的 AI 诊断
+        validateWorkOrder(req.getWorkOrderId(), uid, isAdmin);
 
         Map<String, Object> aiResp = null;
         boolean cached = false;
@@ -182,6 +190,7 @@ public class AiService {
             if (conv == null) throw new BusinessException("会话不存在");
             if (!conv.getUserId().equals(uid) && !isAdmin) throw new BusinessException(403, "无权在该会话中提问");
         }
+        validateWorkOrder(req.getWorkOrderId(), uid, isAdmin);
 
         Map<String, Object> cachedResp = null;
         try {
@@ -386,9 +395,31 @@ public class AiService {
         if (!conv.getUserId().equals(uid) && !AuthContext.get().hasRole("ADMIN")) {
             throw new BusinessException(403, "无权删除该会话");
         }
-        feedbackMapper.delete(new LambdaQueryWrapper<AiFeedback>().eq(AiFeedback::getConversationId, conversationId));
+        List<AiFeedback> feedbacks = feedbackMapper.selectList(new LambdaQueryWrapper<AiFeedback>()
+                .eq(AiFeedback::getConversationId, conversationId));
+        if (!feedbacks.isEmpty()) {
+            // 会话删除后，由该会话 AI 反馈派生的训练样本一并清理，避免样本池残留孤儿样本
+            List<Long> fbIds = feedbacks.stream().map(AiFeedback::getId).toList();
+            learningSampleMapper.delete(new LambdaQueryWrapper<LearningSample>()
+                    .eq(LearningSample::getSourceType, "ai_feedback").in(LearningSample::getSourceId, fbIds));
+            feedbackMapper.delete(new LambdaQueryWrapper<AiFeedback>().eq(AiFeedback::getConversationId, conversationId));
+        }
         messageMapper.delete(new LambdaQueryWrapper<AiMessage>().eq(AiMessage::getConversationId, conversationId));
         conversationMapper.deleteById(conversationId);
+    }
+
+    /** 关联工单合法性校验：存在、未取消，且当前用户是管理员/调度员/上报人/被指派工程师 */
+    private void validateWorkOrder(Long workOrderId, Long uid, boolean isAdmin) {
+        if (workOrderId == null) return;
+        WorkOrder order = workOrderMapper.selectById(workOrderId);
+        if (order == null) throw new BusinessException("关联工单不存在");
+        if ("已取消".equals(order.getStatus())) throw new BusinessException("已取消工单不能关联 AI 诊断");
+        if (isAdmin) return;
+        AuthContext.LoginUser u = AuthContext.get();
+        if (u != null && u.hasRole("DISPATCHER")) return;
+        boolean reporter = uid != null && uid.equals(order.getReporterId());
+        boolean assignee = uid != null && uid.equals(order.getAssigneeId());
+        if (!reporter && !assignee) throw new BusinessException(403, "无权为该工单发起 AI 辅助诊断");
     }
 
     private AiConversation requireConversation(Long id) {

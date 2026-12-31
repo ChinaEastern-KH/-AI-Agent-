@@ -227,6 +227,9 @@ def main():
     start_ops_case = cur.fetchone()[0]
     cur.execute("SELECT COALESCE(MAX(id),0) FROM learning_sample")
     start_sample = cur.fetchone()[0]
+    # 设备1存在种子待接单工单，多工单状态机下 E2E 归档后可能仍为维修中，清理时恢复其测试前状态
+    cur.execute("SELECT status FROM device WHERE id=1")
+    start_dev1_status = cur.fetchone()[0]
     conn.close()
     handled_alert_no = None
     p0_converted_snapshot = None
@@ -273,7 +276,7 @@ def main():
         n_card = page.locator(".stat-card").count()
         check("U3 看板 6 张指标卡渲染（含未处理预警）", n_card == 6, f"count={n_card}")
         first_card = page.locator(".stat-card").first.inner_text().replace("\n", " ")
-        check("U4 设备总数=20 且显示状态明细", "20" in first_card and "正常 17" in first_card, first_card)
+        check("U4 设备总数=20 且显示状态明细", "20" in first_card and "正常 16" in first_card, first_card)
         alert_card = page.locator(".stat-card").nth(2).inner_text().replace("\n", " ")
         check("U4b 看板第 3 张卡为「未处理预警」且带严重/警告明细", "未处理预警" in alert_card and "严重" in alert_card and "警告" in alert_card, alert_card)
         page.wait_for_function("document.querySelectorAll('canvas').length >= 4", timeout=15000)
@@ -1024,6 +1027,7 @@ def main():
     cur.execute("DELETE FROM sys_user WHERE username='ui_test_user'")
     cur.execute("DELETE FROM ai_message WHERE conversation_id > %s", (start_conv,))
     cur.execute("DELETE FROM ai_conversation WHERE id > %s", (start_conv,))
+    cur.execute("UPDATE device SET status=%s WHERE id=1", (start_dev1_status,))
     cur.execute("UPDATE spare_part SET stock=%s WHERE id=1", (start_stock,))
     cur.execute("DELETE FROM device_telemetry WHERE source='ui_e2e'")
     if p0_converted_snapshot:

@@ -97,7 +97,7 @@
       </template>
       <template #footer>
         <el-button @click="detailVisible = false">关闭</el-button>
-        <el-button v-if="detail.status === '待完善' || detail.status === '已退回'" type="primary" @click="openEdit(detail)">编辑经验卡</el-button>
+        <el-button v-if="canEdit(detail)" type="primary" @click="openEdit(detail)">编辑经验卡</el-button>
       </template>
     </el-dialog>
 
@@ -117,9 +117,9 @@
       </el-form>
       <template #footer>
         <el-button @click="editVisible = false">取消</el-button>
-        <el-button :loading="saving" @click="saveEdit(false)">保存</el-button>
-        <el-button v-if="editForm.status !== '已发布'" type="primary" :loading="saving" @click="saveEdit(true)">保存并提交审核</el-button>
-        <el-button v-else type="primary" :loading="saving" @click="saveEdit(false)">保存并同步知识库</el-button>
+        <el-button v-if="editForm.status !== '已发布'" :loading="saving" @click="saveEdit(false)">保存</el-button>
+        <el-button v-if="editForm.status === '待完善' || editForm.status === '已退回'" type="primary" :loading="saving" @click="saveEdit(true)">保存并提交审核</el-button>
+        <el-button v-if="editForm.status === '已发布'" type="primary" :loading="saving" @click="saveEdit(false)">保存并同步知识库</el-button>
       </template>
     </el-dialog>
   </div>

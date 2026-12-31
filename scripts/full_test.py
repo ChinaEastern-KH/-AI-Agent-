@@ -197,7 +197,7 @@ err("B14 工程师不能派单", call("POST", "/work-orders/1/assign", ENG, {"as
 print("\n========== C. 设备台账 ==========")
 dev_page = ok("C1 设备分页 total=20", call("GET", "/devices?page=1&size=10", ADM), lambda d: d["total"] == 20 and len(d["records"]) == 10)
 ok("C2 关键字「空压机」命中 3 台", call("GET", "/devices?keyword=空压机", ADM), lambda d: d["total"] == 3)
-ok("C3 按状态筛选", call("GET", "/devices?status=维修中", ADM), lambda d: d["total"] == 2 and all(r["status"] == "维修中" for r in d["records"]))
+ok("C3 按状态筛选（种子设备 3/5/9 均有在办工单，处于维修中）", call("GET", "/devices?status=维修中", ADM), lambda d: d["total"] == 3 and all(r["status"] == "维修中" for r in d["records"]))
 cats = ok("C4 类别列表 9 个", call("GET", "/device-categories", ADM), lambda d: len(d) == 9)
 ok("C5 按类别筛选", call("GET", f"/devices?categoryId={cats[0]['id']}", ADM), lambda d: d["total"] > 0 and all(r["categoryId"] == cats[0]["id"] for r in d["records"]))
 ok("C6 全部设备列表 20", call("GET", "/devices/all", ADM), lambda d: len(d) == 20)
@@ -284,7 +284,7 @@ conn = db(); cur = conn.cursor(); cur.execute("SELECT stock FROM spare_part WHER
 check("D21 备件库存精确扣减 2", s2 == STOCK0 - 2, f"before={STOCK0} after={s2}")
 err("D22 重复提交维修结果被拒", call("POST", f"/work-orders/{OID}/complete", ENG2, {"repairResult": "x"}), 400)
 err("D23 待验收状态不可取消", call("POST", f"/work-orders/{OID}/cancel", DIS, {"reason": "x"}), 400)
-ok("D24 验收归档 -> 已归档，设备恢复正常", call("POST", f"/work-orders/{OID}/archive", DIS), lambda d: d["status"] == "已归档" and d["device"]["status"] == "正常" and d["archivedAt"])
+ok("D24 验收归档 -> 已归档；设备仍有其它在办工单（种子待验收单）时保持维修中", call("POST", f"/work-orders/{OID}/archive", DIS), lambda d: d["status"] == "已归档" and d["device"]["status"] == "维修中" and d["archivedAt"])
 err("D25 重复归档被拒", call("POST", f"/work-orders/{OID}/archive", DIS), 400)
 det = ok("D26 详情日志链完整", call("GET", f"/work-orders/{OID}", ADM),
          lambda d: [l["action"] for l in d["logs"]] == ["CREATE", "ASSIGN", "ACCEPT", "COMPLETE", "ARCHIVE"] and len(d["parts"]) == 1)
@@ -311,7 +311,12 @@ ra = call("POST", f"/work-orders/{oa['id']}/archive", DIS)
 check("D37 工单B仍维修中时归档A，设备应保持「维修中」", ra[0] == 200 and ra[2]["device"]["status"] == "维修中", f"status={ra[2]['device']['status'] if ra[2] else ra[1]}")
 ok("D38 工单B完成维修", call("POST", f"/work-orders/{ob['id']}/complete", ENG2, {"repairResult": "B完成", "repairHours": 1}), lambda d: d["status"] == "待验收")
 rb = call("POST", f"/work-orders/{ob['id']}/archive", DIS)
-check("D39 最后一张归档后设备恢复「正常」", rb[0] == 200 and rb[2]["device"]["status"] == dev6_before == "正常", f"status={rb[2]['device']['status'] if rb[2] else rb[1]} before={dev6_before}")
+# o_u（D5 创建在设备6上的待派单工单）仍未取消，属于在办工单：多工单状态机下设备应保持维修中
+check("D39 设备6仍有待派单工单 o_u 时，最后一张维修单归档后设备保持「维修中」",
+      rb[0] == 200 and rb[2]["device"]["status"] == "维修中", f"status={rb[2]['device']['status'] if rb[2] else rb[1]}")
+ok("D39b 取消设备6上最后一张在办工单 o_u", call("POST", f"/work-orders/{o_u['id']}/cancel", DIS, {"reason": "测试清理未派单"}), lambda d: d["status"] == "已取消")
+conn = db(); cur = conn.cursor(); cur.execute("SELECT status FROM device WHERE id=6"); dev6_after = cur.fetchone()[0]; conn.close()
+check("D39c 设备6无任何在办工单后恢复「正常」", dev6_after == "正常", f"after={dev6_after} before_capture={dev6_before}")
 err("D40 不存在的工单", call("GET", "/work-orders/999999", ADM), 400)
 
 # =====================================================================

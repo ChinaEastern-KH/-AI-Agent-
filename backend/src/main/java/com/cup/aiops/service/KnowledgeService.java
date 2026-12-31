@@ -2,6 +2,7 @@ package com.cup.aiops.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.cup.aiops.common.BusinessException;
+import com.cup.aiops.common.TenantContext;
 import com.cup.aiops.dto.KnowledgeSearchRequest;
 import com.cup.aiops.entity.KnowledgeChunk;
 import com.cup.aiops.entity.KnowledgeDoc;
@@ -9,6 +10,7 @@ import com.cup.aiops.mapper.KnowledgeChunkMapper;
 import com.cup.aiops.mapper.KnowledgeDocMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -27,6 +29,7 @@ public class KnowledgeService {
     private final KnowledgeDocMapper docMapper;
     private final KnowledgeChunkMapper chunkMapper;
     private final AiGateway aiGateway;
+    private final JdbcTemplate jdbcTemplate;
 
     public List<KnowledgeDoc> list(String keyword) {
         LambdaQueryWrapper<KnowledgeDoc> qw = new LambdaQueryWrapper<>();
@@ -98,6 +101,8 @@ public class KnowledgeService {
         return latest;
     }
 
+    // 注意：不要在此方法上加 @Transactional！aiGateway.deleteDoc 会让 AI 服务回删 knowledge_chunk，
+    // 若本地事务尚未提交会与 AI 侧删切片互相等行锁（实测卡 50s）。逐条自动提交即可。
     public void delete(Long id) {
         KnowledgeDoc doc = docMapper.selectById(id);
         if (doc == null) {
@@ -105,6 +110,10 @@ public class KnowledgeService {
         }
         chunkMapper.delete(new LambdaQueryWrapper<KnowledgeChunk>().eq(KnowledgeChunk::getDocId, id));
         docMapper.deleteById(id);
+        // 同步清理图谱三元组与经验案例引用，避免出现“已发布案例指向不存在的知识文档”或图谱残留事实
+        Long tid = TenantContext.get();
+        jdbcTemplate.update("DELETE FROM knowledge_triple WHERE tenant_id = ? AND doc_id = ?", tid, id);
+        jdbcTemplate.update("UPDATE ops_case SET kb_doc_id = NULL WHERE tenant_id = ? AND kb_doc_id = ?", tid, id);
         try {
             aiGateway.deleteDoc(id);
         } catch (Exception e) {
@@ -126,9 +135,25 @@ public class KnowledgeService {
             indexDoc(doc);
         } catch (Exception e) {
             log.warn("知识文档 [{}] 向量化失败：{}", doc.getTitle(), e.getMessage());
+            // 新内容尚未成功向量化时，旧切片/旧向量已与正文不一致，必须清理，保证 indexed=0 与检索结果一致
+            clearStaleIndex(doc.getId());
             doc.setIndexed(0);
             doc.setChunkCount(0);
             docMapper.updateById(doc);
+        }
+    }
+
+    /** 索引失败后的清理：删除 MySQL 旧切片，并尽力移除 AI 侧的旧向量，避免检索命中过期内容 */
+    private void clearStaleIndex(Long docId) {
+        try {
+            chunkMapper.delete(new LambdaQueryWrapper<KnowledgeChunk>().eq(KnowledgeChunk::getDocId, docId));
+        } catch (Exception e) {
+            log.warn("清理文档 [{}] 旧切片失败：{}", docId, e.getMessage());
+        }
+        try {
+            aiGateway.deleteDoc(docId);
+        } catch (Exception e) {
+            log.warn("清理文档 [{}] 旧向量失败（可手动重建索引）：{}", docId, e.getMessage());
         }
     }
 
@@ -166,6 +191,7 @@ public class KnowledgeService {
             } catch (Exception e) {
                 failed++;
                 lastError = e.getMessage();
+                clearStaleIndex(d.getId());
                 d.setIndexed(0);
                 d.setChunkCount(0);
                 docMapper.updateById(d);

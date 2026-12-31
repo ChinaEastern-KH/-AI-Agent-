@@ -7,7 +7,7 @@
       </div>
       <div class="hero-actions">
         <el-button v-if="canReview" @click="doSync">同步样本池</el-button>
-        <el-button v-if="isAdmin" type="primary" @click="loadAll">刷新</el-button>
+        <el-button type="primary" @click="loadAll">刷新</el-button>
       </div>
     </div>
 
