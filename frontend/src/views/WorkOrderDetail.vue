@@ -44,6 +44,16 @@
           <el-descriptions-item label="故障类型">{{ order.faultType || '-' }}</el-descriptions-item>
           <el-descriptions-item label="上报人">{{ order.reporterName }}</el-descriptions-item>
           <el-descriptions-item label="负责人">{{ order.assigneeName || '未指派' }}</el-descriptions-item>
+          <el-descriptions-item label="工单来源">
+            <el-tag v-if="order.sourceType && order.sourceType !== '报修'" size="small" type="danger" effect="plain">{{ order.sourceLabel || order.sourceType }}</el-tag>
+            <span v-else>现场报修</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="SLA 状态">
+            <el-tag v-if="order.slaStatus" size="small" :type="order.slaStatus.includes('超时') ? 'danger' : order.slaStatus === '即将超时' ? 'warning' : order.slaStatus === '已完成' ? 'success' : 'info'" effect="plain">
+              {{ order.slaStatus }}{{ order.slaOverdueMinutes > 0 ? `（超时 ${order.slaOverdueMinutes} 分钟）` : '' }}
+            </el-tag>
+            <span class="muted" style="margin-left: 8px">响应截止 {{ order.slaResponseDue || '-' }} / 解决截止 {{ order.slaResolveDue || '-' }}</span>
+          </el-descriptions-item>
           <el-descriptions-item label="维修工时">{{ order.repairHours != null ? order.repairHours + ' h' : '-' }}</el-descriptions-item>
           <el-descriptions-item label="客户满意度" :span="2">
             <template v-if="order.satisfactionScore">

@@ -3,6 +3,7 @@ package com.cup.aiops.controller;
 import com.cup.aiops.common.RequireRole;
 import com.cup.aiops.common.Result;
 import com.cup.aiops.entity.DeviceRiskAlert;
+import com.cup.aiops.service.PreventiveService;
 import com.cup.aiops.service.RiskService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -24,6 +25,7 @@ import java.util.Map;
 public class RiskController {
 
     private final RiskService riskService;
+    private final PreventiveService preventiveService;
 
     @GetMapping("/overview")
     public Result<Map<String, Object>> overview() {
@@ -58,5 +60,12 @@ public class RiskController {
                                            @RequestBody(required = false) Map<String, String> body) {
         String note = body == null ? null : body.get("note");
         return Result.ok(riskService.handleRiskAlert(id, note, true));
+    }
+
+    /** 一键把高风险提醒转为预防性检修工单（幂等）；已忽略的提醒不可转 */
+    @PostMapping("/alerts/{id}/to-work-order")
+    @RequireRole({"ADMIN", "DISPATCHER"})
+    public Result<Map<String, Object>> toWorkOrder(@PathVariable Long id) {
+        return Result.ok(preventiveService.convertRiskAlert(id));
     }
 }

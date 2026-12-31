@@ -2,6 +2,8 @@
 .runtime/
 backend/target/
 backend/uploads/
+uploads/
+backups/
 frontend/node_modules/
 frontend/dist/
 ai-service/data/vectors.json

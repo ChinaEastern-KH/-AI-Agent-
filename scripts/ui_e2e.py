@@ -215,8 +215,15 @@ def main():
     start_conv = cur.fetchone()[0]
     cur.execute("SELECT stock FROM spare_part WHERE id=1")
     start_stock = cur.fetchone()[0]
+    cur.execute("SELECT COALESCE(MAX(id),0) FROM notification")
+    start_notif = cur.fetchone()[0]
+    cur.execute("SELECT COALESCE(MAX(id),0) FROM device_risk_alert")
+    start_risk_alert = cur.fetchone()[0]
+    cur.execute("SELECT COALESCE(MAX(id),0) FROM device_maintenance_record")
+    start_maint = cur.fetchone()[0]
     conn.close()
     handled_alert_no = None
+    p0_converted_snapshot = None
 
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="msedge", headless=True)
@@ -775,6 +782,132 @@ def main():
               and "84.6" in stats_all and "完成率" in head_txt and "8h 内完成率" in head_txt,
               f"rows={stats_rows.count()} head={head_txt.replace(chr(10), ' ')[:120]} txt={stats_all.replace(chr(10), ' ')[:120]}")
         shot(page, "14_stats")
+
+        # ================= 15. P0 智能运维能力 =================
+        print("\n===== 15. P0 智能运维能力 =====")
+        conn = db(); cur = conn.cursor()
+        cur.execute("DELETE FROM device_telemetry WHERE source='ui_e2e'")
+        for _idx, _val in enumerate([4.0, 4.5, 5.1]):
+            cur.execute("INSERT INTO device_telemetry(tenant_id,device_id,metric_key,metric_name,metric_value,unit,source,collected_at,created_at) "
+                        "VALUES (1,1,'vibration','振动烈度',%s,'mm/s','ui_e2e',DATE_SUB(NOW(), INTERVAL %s MINUTE),NOW())",
+                        (_val, 10 - _idx * 5))
+        conn.close()
+        click_menu(page, "设备台账")
+        page.wait_for_url("**/devices")
+        wait_rows(page, min_count=1)
+        page.fill('input[placeholder="搜索设备名称 / 编号 / 型号"]', "1号空压机")
+        page.locator("button", has_text="查询").first.click()
+        wait_rows(page, expected=1)
+        visible_rows(page).first.locator("button", has_text="详情").click()
+        wait_drawer(page)
+        try:
+            page.wait_for_selector(".el-drawer:visible .health-card", timeout=10000)
+            page.wait_for_selector(".el-drawer:visible .trend-card", timeout=10000)
+            page.wait_for_selector(".el-drawer:visible .tl-item", timeout=10000)
+            health_ok = True
+        except Exception as e:
+            health_ok = False
+            print("健康档案加载失败:", e)
+        drawer_p0 = page.locator(".el-drawer:visible").inner_text()
+        check("U70 设备详情健康档案显示健康分/处置建议/近24h遥测趋势/维保计划/生命周期时间线",
+              health_ok and "设备健康分" in drawer_p0 and "处置建议" in drawer_p0
+              and "近 24 小时遥测趋势" in drawer_p0 and "振动烈度" in drawer_p0
+              and "维保计划与记录" in drawer_p0 and "全生命周期时间线" in drawer_p0
+              and "登记维保记录" in drawer_p0
+              and page.locator(".el-drawer:visible .trend-card .spark polyline").count() >= 1
+              and page.locator(".el-drawer:visible .tl-item").count() >= 2,
+              drawer_p0.replace("\n", " ")[:180])
+        shot(page, "15_device_health")
+        page.locator(".el-drawer:visible .el-drawer__close-btn").click()
+        wait_no_visible(page, ".el-drawer")
+
+        page.locator(".notif-bell").click()
+        page.wait_for_selector(".notif-panel:visible", timeout=5000)
+        panel_txt = page.locator(".notif-panel:visible").inner_text()
+        check("U71 顶栏通知铃铛弹出通知面板，展示未读消息与「查看全部」入口",
+              "通知中心" in panel_txt and "查看全部" in panel_txt
+              and (page.locator(".notif-panel:visible .notif-item").count() >= 1 or "暂无未读通知" in panel_txt),
+              panel_txt.replace("\n", " ")[:140])
+        page.locator(".notif-panel:visible button", has_text="查看全部").click()
+        page.wait_for_url("**/notifications")
+        page.wait_for_selector(".notif-head", timeout=10000)
+        page.wait_for_timeout(600)
+        notif_txt = page.locator(".notif-head").inner_text()
+        notif_cards = page.locator(".notif-card").count()
+        check("U72 通知中心展示统一标题、未读/全部统计、筛选与通知列表",
+              "统一通知中心" in notif_txt and "未读" in notif_txt and "全部" in notif_txt
+              and page.locator(".toolbar .el-select").count() >= 2 and notif_cards >= 1,
+              f"cards={notif_cards} head={notif_txt.replace(chr(10), ' ')[:120]}")
+        shot(page, "15_notifications")
+        first_unread_btn = page.locator(".notif-card.unread button", has_text="标为已读").first
+        if first_unread_btn.count():
+            first_unread_btn.click()
+            expect_toast(page, "已标为已读", timeout=10000)
+            page.wait_for_timeout(500)
+            check("U72b 点击「标为已读」后该通知进入已读状态", page.locator(".notif-card.unread").count() < notif_cards, f"{notif_cards} -> {page.locator('.notif-card.unread').count()}")
+
+        click_menu(page, "SLA 与值班")
+        page.wait_for_url("**/sla")
+        page.wait_for_selector(".sla-kpi", timeout=15000)
+        page.wait_for_timeout(1000)
+        sla_txt = page.locator(".main").inner_text()
+        sla_rows = page.locator(".el-table__body-wrapper tbody tr.el-table__row:visible").count()
+        check("U73 SLA 与值班中心展示 5 项 KPI、SLA 策略、今日值班、值班安排与工单 SLA 监控表",
+              page.locator(".sla-kpi").count() == 5 and "响应超时" in sla_txt and "按期完成率" in sla_txt
+              and "工单 SLA 监控" in sla_txt and "SLA 策略" in sla_txt and "今日值班" in sla_txt
+              and "值班安排" in sla_txt and sla_rows >= 1, f"kpis={page.locator('.sla-kpi').count()} rows={sla_rows}")
+        shot(page, "15_sla_center")
+        page.locator("button", has_text="立即扫描").click()
+        expect_toast(page, "扫描完成", timeout=15000)
+        page.wait_for_timeout(800)
+        check("U74 点击「立即扫描」执行 SLA 超时扫描并弹出结果", page.url.endswith("/sla") and page.locator(".sla-kpi").count() == 5)
+        page.locator("button", has_text="新增值班").click()
+        oc_dlg = page.locator(".el-dialog:visible").last
+        oc_dlg.wait_for(state="visible", timeout=5000)
+        oc_txt = oc_dlg.inner_text()
+        check("U75 新增值班弹窗包含值班日期/班次/值班人/备注字段与保存按钮",
+              "值班日期" in oc_txt and "班次" in oc_txt and "值班人" in oc_txt and "备注" in oc_txt
+              and oc_dlg.locator("button", has_text="保存").count() == 1, oc_txt.replace("\n", " ")[:120])
+        oc_dlg.locator(".el-dialog__headerbtn").click()
+        wait_no_visible(page, ".el-dialog")
+
+        # 风险提醒一键转预防性工单（记录原提醒状态用于清理还原）
+        click_menu(page, "预警中心")
+        page.wait_for_url("**/alerts")
+        page.wait_for_selector(".panel.risk-panel", timeout=15000)
+        page.wait_for_timeout(1200)
+        conn = db(); cur = conn.cursor(pymysql.cursors.DictCursor)
+        cur.execute("SELECT id,risk_no,status,handled_by,handler_name,handled_at,handle_note,work_order_id,work_order_no "
+                    "FROM device_risk_alert WHERE status='未处理' ORDER BY id")
+        p0_risk_snapshots = {r["risk_no"]: dict(r) for r in cur.fetchall()}
+        conn.close()
+        risk_alert_table = page.locator(".panel.risk-panel .el-table").nth(1)
+        convert_btn = risk_alert_table.locator("button", has_text="转工单").first
+        if convert_btn.count():
+            conv_row = convert_btn.locator("xpath=ancestor::tr")
+            conv_risk_no = conv_row.locator("td").first.inner_text().strip()
+            convert_btn.click()
+            conv_box = page.locator(".el-message-box:visible").last
+            conv_box.wait_for(state="visible", timeout=5000)
+            conv_box.locator("button", has_text="确认转工单").click()
+            expect_toast(page, "已生成预防性检修工单", timeout=15000)
+            page.wait_for_timeout(1200)
+            after_txt = risk_alert_table.inner_text()
+            after_row_txt = ""
+            row_count_now = risk_alert_table.locator(".el-table__body-wrapper tbody tr.el-table__row:visible").count()
+            for ri in range(row_count_now):
+                rtxt = risk_alert_table.locator(".el-table__body-wrapper tbody tr.el-table__row:visible").nth(ri).inner_text()
+                if conv_risk_no in rtxt:
+                    after_row_txt = rtxt
+                    break
+            check("U76 风险提醒一键转预防性工单后状态变已处理并显示工单号",
+                  conv_risk_no in after_txt and "已处理" in after_row_txt and "WO" in after_row_txt,
+                  f"{conv_risk_no}: {after_row_txt.replace(chr(10), ' ')[:140]}")
+            p0_converted_snapshot = p0_risk_snapshots.get(conv_risk_no)
+            shot(page, "15_risk_converted")
+        else:
+            check("U76 风险提醒一键转预防性工单后状态变已处理并显示工单号", False, "风险提醒表没有未处理的转工单按钮")
+            p0_converted_snapshot = None
         logout(page)
 
         # 记录未处理的控制台错误/坏响应
@@ -791,6 +924,9 @@ def main():
     cur.execute("DELETE FROM work_order_log WHERE order_id > %s", (start_order,))
     cur.execute("DELETE FROM work_order_part WHERE order_id > %s", (start_order,))
     cur.execute("DELETE FROM work_order WHERE id > %s", (start_order,))
+    cur.execute("DELETE FROM device_maintenance_record WHERE linked_order_id > %s OR id > %s", (start_order, start_maint))
+    cur.execute("DELETE FROM device_risk_alert WHERE id > %s", (start_risk_alert,))
+    cur.execute("DELETE FROM notification WHERE id > %s", (start_notif,))
     cur.execute("DELETE FROM device WHERE device_no = 'UI-DEV-01'")
     cur.execute("DELETE FROM spare_part WHERE part_no = 'UI-SP-01'")
     cur.execute("SELECT id FROM knowledge_doc WHERE title LIKE 'UI测试%%'")
@@ -807,6 +943,13 @@ def main():
     cur.execute("DELETE FROM ai_message WHERE conversation_id > %s", (start_conv,))
     cur.execute("DELETE FROM ai_conversation WHERE id > %s", (start_conv,))
     cur.execute("UPDATE spare_part SET stock=%s WHERE id=1", (start_stock,))
+    cur.execute("DELETE FROM device_telemetry WHERE source='ui_e2e'")
+    if p0_converted_snapshot:
+        s = p0_converted_snapshot
+        cur.execute("UPDATE device_risk_alert SET status=%s, handled_by=%s, handler_name=%s, handled_at=%s, handle_note=%s, work_order_id=%s, work_order_no=%s WHERE id=%s",
+                    (s.get("status"), s.get("handled_by"), s.get("handler_name"), s.get("handled_at"), s.get("handle_note"),
+                     s.get("work_order_id"), s.get("work_order_no"), s.get("id")))
+        print("   已还原 E2E 转工单的风险提醒:", s.get("risk_no"))
     if handled_alert_no:
         cur.execute("UPDATE alert_record SET status='未处理', handled_by=NULL, handler_name=NULL, handled_at=NULL, handle_note=NULL WHERE alert_no=%s", (handled_alert_no,))
         print("   已恢复 E2E 处理的预警:", handled_alert_no)

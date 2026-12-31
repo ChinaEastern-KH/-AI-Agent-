@@ -37,6 +37,25 @@ public class WorkOrder {
     private String satisfactionComment;
     private LocalDateTime ratedAt;
     private LocalDateTime updatedAt;
+    private String sourceType;
+    private Long sourceRefId;
+    private String sourceLabel;
+
+    // ---- SLA 派生字段（不落库，由 SlaService 在查询时计算）----
+    @TableField(exist = false)
+    private LocalDateTime slaResponseDue;
+    @TableField(exist = false)
+    private LocalDateTime slaResolveDue;
+    @TableField(exist = false)
+    private String slaStatus;
+    @TableField(exist = false)
+    private Long slaOverdueMinutes;
+    @TableField(exist = false)
+    private Integer slaRespondMinutes;
+    @TableField(exist = false)
+    private Integer slaResolveMinutes;
+    @TableField(exist = false)
+    private String slaLevel;
 
     @TableField(exist = false)
     private String deviceName;

@@ -223,6 +223,10 @@ cur.execute("SELECT MAX(id) FROM work_order")
 START_MAX_ID = cur.fetchone()[0] or 0
 cur.execute("SELECT stock FROM spare_part WHERE id=1")
 STOCK0 = cur.fetchone()[0]
+cur.execute("SELECT COALESCE(MAX(id),0) FROM notification")
+START_NOTIF_ID = cur.fetchone()[0]
+cur.execute("SELECT COALESCE(MAX(id),0) FROM device_risk_alert")
+START_RISK_ALERT_ID = cur.fetchone()[0]
 conn.close()
 
 
@@ -1219,9 +1223,214 @@ check("Q16 子租户风险总览不包含默认租户设备", _ov_t2[0] == 200
       str([(d["deviceId"], d["name"]) for d in _ov_t2[2]["devices"]][:5]))
 
 # =====================================================================
+print("\n========== R. P0 智能运维能力（遥测/健康档案/风险转工单/SLA/值班/通知） ==========")
+_conn = db(); _cur = _conn.cursor()
+_cur.execute("SELECT COALESCE(MAX(id), 0) FROM notification")
+NOTIF_MAX_ID = _cur.fetchone()[0]
+_conn.close()
+
+_p0_dev = ok("R1 管理员创建 P0 遥测测试设备", call("POST", "/devices", ADM, {
+    "deviceNo": "T-P0-TELE", "name": "P0遥测测试设备", "categoryId": 1, "model": "P0-SIM",
+    "manufacturer": "测试", "location": "P0测试线", "status": "正常", "maintenanceCycleDays": 90
+}), lambda d: d.get("id"))
+P0_TELE_ID = _p0_dev["id"] if _p0_dev else None
+
+err("R2 操作工无权写入遥测数据", call("POST", "/telemetry/ingest", OPR, {
+    "deviceId": P0_TELE_ID, "metricKey": "vibration", "metricName": "振动烈度", "metricValue": 4.5, "unit": "mm/s"
+}), 403)
+_p0_vals = [4.0, 4.6, 5.4, 6.2]
+_p0_ingest_ok = True
+for _i, _v in enumerate(_p0_vals):
+    _ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - (len(_p0_vals) - _i) * 300))
+    _rr = call("POST", "/telemetry/ingest", DIS, {
+        "deviceId": P0_TELE_ID, "metricKey": "vibration", "metricName": "振动烈度",
+        "metricValue": _v, "unit": "mm/s", "collectedAt": _ts
+    })
+    _p0_ingest_ok = _p0_ingest_ok and _rr[0] == 200 and _rr[2] and _rr[2].get("metricValue") == _v
+check("R3 调度员逐点写入 4 个遥测点成功", _p0_ingest_ok)
+_p0_series = ok("R4 工程师可查询设备近 24h 时序统计", call("GET", f"/devices/{P0_TELE_ID}/telemetry?metricKey=vibration&hours=24", ENG),
+                lambda d: d["deviceId"] == P0_TELE_ID and len(d["series"]) == 1
+                and d["series"][0]["count"] == 4 and d["series"][0]["latest"] == 6.2
+                and d["series"][0]["min"] == 4.0 and d["series"][0]["max"] == 6.2
+                and len(d["series"][0]["points"]) == 4 and d["series"][0]["changePct"] == 55.0)
+check("R5 最新遥测已同步到设备指标快照", call("GET", f"/devices/{P0_TELE_ID}", ADM)[2]["metrics"][0]["metricValue"] == 6.2)
+_p0_ov = ok("R6 遥测总览返回近 24h 点数、在线设备与离线列表", call("GET", "/telemetry/overview", OPR),
+            lambda d: d["points24h"] >= 4 and d["onlineDevices"] >= 1 and isinstance(d["offlineDevices"], list))
+err("R7 操作工无权登记维保记录", call("POST", f"/devices/{P0_TELE_ID}/maintenance-records", OPR, {"title": "x"}), 403)
+
+_p0_today = time.strftime("%Y-%m-%d")
+_p0_next = time.strftime("%Y-%m-%d", time.localtime(time.time() + 30 * 86400))
+_p0_mr = ok("R8 工程师登记保养记录并返回维保编号", call("POST", f"/devices/{P0_TELE_ID}/maintenance-records", ENG, {
+    "maintenanceType": "保养", "title": "P0季度润滑保养", "content": "更换润滑油并检查皮带", "maintenanceDate": _p0_today,
+    "nextDueDate": _p0_next, "cost": 120.5, "downtimeHours": 1.5
+}), lambda d: str(d.get("recordNo", "")).startswith("MR") and d["title"] == "P0季度润滑保养"
+    and d["maintenanceType"] == "保养" and d["technicianName"] == "王强" and abs(float(d["cost"]) - 120.5) < 0.01)
+err("R9 维保标题为空被拒绝", call("POST", f"/devices/{P0_TELE_ID}/maintenance-records", ENG, {"title": "  "}), 400)
+err("R10 下次到期早于本次维保日期被拒绝", call("POST", f"/devices/{P0_TELE_ID}/maintenance-records", ENG, {
+    "title": "无效日期", "maintenanceDate": _p0_today, "nextDueDate": "2020-01-01"
+}), 400)
+_p0_hp = ok("R11 设备健康档案聚合风险/统计/维保/时间线/遥测", call("GET", f"/devices/{P0_TELE_ID}/health-profile", OPR),
+            lambda d: d["device"]["id"] == P0_TELE_ID and d["risk"]["monitored"] is True
+            and all(k in d["stats"] for k in ("totalOrders", "faultCount30d", "avgRepairHours", "maintenanceRecords", "totalMaintenanceCost", "alertRecords"))
+            and d["maintenance"]["maintenanceCycleDays"] == 30 and d["maintenance"]["lastMaintenanceDate"] == _p0_today
+            and len(d["maintenance"]["records"]) == 1 and d["maintenance"]["records"][0]["title"] == "P0季度润滑保养"
+            and any(e["category"] == "MAINTENANCE" and "季度润滑保养" in e["content"] for e in d["timeline"])
+            and len(d["telemetry"]["series"]) == 1 and d["telemetry"]["series"][0]["count"] == 4
+            and d["stats"]["totalMaintenanceCost"] == 120.5 and d["stats"]["totalDowntimeHours"] == 1.5)
+
+# --- 风险提醒转预防性工单 ---
+_p0_risk_dev = ok("R12 创建 P0 高风险测试设备", call("POST", "/devices", ADM, {
+    "deviceNo": "T-P0-RISK", "name": "P0风险测试设备", "categoryId": 1, "status": "正常", "runHours": 19000
+}), lambda d: d.get("id"))
+P0_RISK_ID = _p0_risk_dev["id"] if _p0_risk_dev else None
+_conn = db(); _cur = _conn.cursor()
+_cur.execute("UPDATE device SET last_maintenance_date=DATE_SUB(CURDATE(), INTERVAL 40 DAY), maintenance_cycle_days=30 WHERE id=%s", (P0_RISK_ID,))
+_cur.execute("INSERT INTO device_metric(tenant_id, device_id, metric_key, metric_name, metric_value, unit) VALUES (1,%s,'vibration','振动烈度',8.0,'mm/s')", (P0_RISK_ID,))
+_conn.close()
+call("POST", "/risk/evaluate", ADM)
+_conn = db(); _cur = _conn.cursor(pymysql.cursors.DictCursor)
+_cur.execute("SELECT * FROM device_risk_alert WHERE device_id=%s ORDER BY id DESC LIMIT 1", (P0_RISK_ID,))
+P0_ALERT = _cur.fetchone(); _conn.close()
+check("R13 高风险测试设备生成未处理风险提醒（分数≥55）", P0_ALERT is not None and P0_ALERT["status"] == "未处理" and float(P0_ALERT["risk_score"]) >= 55,
+      str(P0_ALERT and (P0_ALERT["risk_no"], P0_ALERT["risk_level"], P0_ALERT["risk_score"])))
+P0_ALERT_ID = P0_ALERT["id"] if P0_ALERT else None
+err("R14 操作工无权将风险提醒转工单", call("POST", f"/risk/alerts/{P0_ALERT_ID}/to-work-order", OPR), 403)
+err("R15 工程师无权将风险提醒转工单", call("POST", f"/risk/alerts/{P0_ALERT_ID}/to-work-order", ENG), 403)
+_p0_cv = ok("R16 调度员将风险提醒一键转预防性工单", call("POST", f"/risk/alerts/{P0_ALERT_ID}/to-work-order", DIS),
+            lambda d: d["created"] is True and d["workOrderId"] and str(d["workOrderNo"]).startswith("WO")
+            and d["workOrder"]["faultType"] == "预防性维护" and "预防性检修" in d["workOrder"]["title"]
+            and d["workOrder"]["sourceType"] == "RISK_ALERT" and d["workOrder"]["urgency"] == "高"
+            and d["alert"]["status"] == "已处理" and d["alert"]["workOrderId"] == d["workOrderId"]
+            and d["alert"]["workOrderNo"] == d["workOrderNo"] and d["alert"]["handlerName"] == "李建国"
+            and d["workOrderNo"] in d["alert"]["handleNote"])
+P0_WO_ID = _p0_cv["workOrderId"] if _p0_cv else None
+_p0_wod = ok("R17 预防性工单详情带来源标签、SLA 状态与创建日志", call("GET", f"/work-orders/{P0_WO_ID}", ADM),
+             lambda d: d["sourceType"] == "RISK_ALERT" and d["sourceRefId"] == P0_ALERT_ID
+             and P0_ALERT["risk_no"] in d["sourceLabel"] and d["slaStatus"] in ("正常", "即将超时", "响应超时")
+             and d["slaResponseDue"] is not None and d["logs"][0]["action"] == "CREATE")
+_p0_cv2 = ok("R18 已转工单的风险提醒重复转换幂等返回原工单", call("POST", f"/risk/alerts/{P0_ALERT_ID}/to-work-order", DIS),
+             lambda d: d["created"] is False and d["workOrderId"] == P0_WO_ID and d["workOrderNo"] == _p0_cv["workOrderNo"])
+_conn = db(); _cur = _conn.cursor()
+_cur.execute("SELECT COUNT(*) FROM work_order WHERE source_type='RISK_ALERT' AND source_ref_id=%s", (P0_ALERT_ID,))
+P0_WO_CNT = _cur.fetchone()[0]; _conn.close()
+check("R19 同一风险提醒只生成一张预防性工单", P0_WO_CNT == 1, f"count={P0_WO_CNT}")
+_conn = db(); _cur = _conn.cursor(pymysql.cursors.DictCursor)
+_cur.execute("SELECT id FROM device_risk_alert WHERE device_id=%s AND status='已忽略' ORDER BY id DESC LIMIT 1", (RB_ID,))
+_p0_ign = _cur.fetchone(); _conn.close()
+if _p0_ign:
+    err("R20 已忽略风险提醒不可转工单", call("POST", f"/risk/alerts/{_p0_ign['id']}/to-work-order", ADM), 400)
+else:
+    check("R20 已忽略风险提醒不可转工单", False, "未找到已忽略的风险提醒")
+
+# --- SLA / 值班 / 通知 ---
+_p0_sla = ok("R21 SLA 总览返回汇总/策略/在办工单/当前值班", call("GET", "/sla/overview", ADM),
+             lambda d: all(k in d["summary"] for k in ("active", "responseOverdue", "resolveOverdue", "warning", "completedOnTime", "completedOverdue", "onTimeRate"))
+             and len(d["policies"]) == 3 and isinstance(d["orders"], list) and isinstance(d["oncall"], dict))
+check("R22 SLA 监控发现历史在办工单超时且按最严口径统计", _p0_sla["summary"]["responseOverdue"] + _p0_sla["summary"]["resolveOverdue"] >= 1
+      and all(k in (_p0_sla["orders"][0] if _p0_sla["orders"] else {}) for k in ("orderNo", "slaStatus", "slaResponseDue", "slaResolveDue")),
+      str(_p0_sla["summary"]))
+err("R23 操作工无权触发 SLA 扫描", call("POST", "/sla/evaluate", OPR), 403)
+err("R24 工程师无权触发 SLA 扫描", call("POST", "/sla/evaluate", ENG), 403)
+err("R25 调度员无权修改 SLA 策略", call("PUT", "/sla/policies/低", DIS, {"respondMinutes": 241, "resolveMinutes": 1440}), 403)
+_p0_pol = ok("R26 管理员可修改 SLA 策略时限", call("PUT", "/sla/policies/低", ADM, {"respondMinutes": 241, "resolveMinutes": 1440}),
+             lambda d: d["urgency"] == "低" and d["respondMinutes"] == 241)
+_p0_pol2 = ok("R27 管理员恢复 SLA 默认策略", call("PUT", "/sla/policies/低", ADM, {"respondMinutes": 240, "resolveMinutes": 1440}),
+              lambda d: d["respondMinutes"] == 240)
+err("R28 修改策略时解决时限小于响应时限被拒绝", call("PUT", "/sla/policies/高", ADM, {"respondMinutes": 200, "resolveMinutes": 100}), 400)
+
+_p0_cur = ok("R29 当前值班返回日期/班次/值班人", call("GET", "/oncall/current", OPR),
+             lambda d: d["shiftType"] in ("白班", "夜班") and isinstance(d["onDuty"], list) and d["date"])
+P0_SHIFT = _p0_cur["shiftType"] if _p0_cur else "白班"
+_conn = db(); _cur = _conn.cursor()
+_cur.execute("SELECT id FROM on_call_schedule WHERE tenant_id=1 AND shift_date=CURDATE() AND shift_type=%s LIMIT 1", (P0_SHIFT,))
+_p0_existing_today = _cur.fetchone(); _conn.close()
+P0_TODAY_SCHED_ID = None
+if not _p0_existing_today:
+    _p0_today_oc = ok("R30 调度员安排今日当班值班人", call("POST", "/oncall", DIS, {
+        "shiftDate": _p0_today, "shiftType": P0_SHIFT, "userId": 4, "remark": "P0测试值班"
+    }), lambda d: d.get("id") and d["userName"] == "赵敏" and d["shiftType"] == P0_SHIFT)
+    P0_TODAY_SCHED_ID = _p0_today_oc["id"] if _p0_today_oc else None
+else:
+    check("R30 调度员安排今日当班值班人（今日已有值班，复用现有安排）", True)
+_p0_cur2_r = call("GET", "/oncall/current", DIS)
+check("R30a 当前值班包含今日当班人员", _p0_cur2_r[0] == 200 and _p0_cur2_r[2] and any(
+    (p.get("userName") == "赵敏" and not _p0_existing_today) or (p.get("id") == (_p0_existing_today[0] if _p0_existing_today else None))
+    for p in _p0_cur2_r[2]["onDuty"]), str((P0_TODAY_SCHED_ID, bool(_p0_existing_today), _p0_cur2_r[2])))
+_p0_ev_sla = ok("R31 SLA 扫描返回统计并覆盖响应/解决超时", call("POST", "/sla/evaluate", DIS),
+                lambda d: all(k in d for k in ("scanned", "responseOverdue", "resolveOverdue", "warning", "critical", "targetsBase", "created", "evaluatedAt"))
+                and d["scanned"] >= 1 and d["responseOverdue"] + d["resolveOverdue"] >= 1)
+_p0_ev_sla2 = ok("R32 SLA 扫描幂等：不重复推送同一工单同一级别通知", call("POST", "/sla/evaluate", DIS),
+                 lambda d: d["created"] == 0 and d["responseOverdue"] + d["resolveOverdue"] >= 1)
+_conn = db(); _cur = _conn.cursor()
+_cur.execute("SELECT COUNT(*) FROM notification WHERE tenant_id=1 AND dedup_key LIKE 'SLA:%%'")
+P0_SLA_NOTIF = _cur.fetchone()[0]
+_cur.execute("SELECT COUNT(*) FROM notification WHERE tenant_id=1 AND user_id=4 AND dedup_key LIKE 'SLA:%%'")
+P0_ONCALL_NOTIF = _cur.fetchone()[0]; _conn.close()
+check("R33 SLA 超时通知写入统一通知中心（含当班值班人）", P0_SLA_NOTIF >= 1 and (P0_TODAY_SCHED_ID is None or P0_ONCALL_NOTIF >= 1),
+      f"sla={P0_SLA_NOTIF}, oncall={P0_ONCALL_NOTIF}, todaySched={P0_TODAY_SCHED_ID}")
+
+_p0_future = time.strftime("%Y-%m-%d", time.localtime(time.time() + 30 * 86400))
+err("R34 操作工无权新增值班安排", call("POST", "/oncall", OPR, {"shiftDate": _p0_future, "shiftType": "夜班", "userId": 3}), 403)
+_p0_oc = ok("R35 管理员新增未来值班安排", call("POST", "/oncall", ADM, {
+    "shiftDate": _p0_future, "shiftType": "夜班", "userId": 3, "remark": "P0测试值班"
+}), lambda d: d.get("id") and d["userName"] == "王强" and d["shiftDate"] == _p0_future and d["phone"] == "13800000003")
+P0_OC_ID = _p0_oc["id"] if _p0_oc else None
+_p0_oc2 = ok("R36 调度员修改值班人", call("PUT", f"/oncall/{P0_OC_ID}", DIS, {
+    "shiftDate": _p0_future, "shiftType": "夜班", "userId": 4, "remark": "P0测试值班-改"
+}), lambda d: d["userName"] == "赵敏" and d["remark"] == "P0测试值班-改")
+_p0_oc_list = ok("R37 值班列表按日期范围返回", call("GET", f"/oncall?from={_p0_future}&to={_p0_future}", OPR),
+                 lambda d: any(x["id"] == P0_OC_ID and x["userName"] == "赵敏" for x in d))
+err("R38 工程师无权删除值班安排", call("DELETE", f"/oncall/{P0_OC_ID}", ENG), 403)
+err("R39 调度员无权删除值班安排", call("DELETE", f"/oncall/{P0_OC_ID}", DIS), 403)
+ok("R40 管理员删除值班安排", call("DELETE", f"/oncall/{P0_OC_ID}", ADM))
+_p0_oc_list2 = ok("R41 删除后值班列表不再包含该安排", call("GET", f"/oncall?from={_p0_future}&to={_p0_future}", ADM),
+                  lambda d: all(x["id"] != P0_OC_ID for x in d))
+if P0_TODAY_SCHED_ID:
+    call("DELETE", f"/oncall/{P0_TODAY_SCHED_ID}", ADM)
+
+_p0_sum0 = ok("R42 操作工通知汇总含未读/总数/分类未读", call("GET", "/notifications/summary", OPR),
+              lambda d: all(k in d for k in ("unread", "total", "unreadByType")) and d["unread"] >= 0)
+_p0_unread0 = _p0_sum0["unread"] if _p0_sum0 else 0
+err("R43 操作工无权手动发送通知", call("POST", "/notifications/send", OPR, {"title": "P0测试通知-x", "userId": 5}), 403)
+_p0_n1 = ok("R44 管理员定向发送通知给操作工", call("POST", "/notifications/send", ADM, {
+    "title": "P0测试通知-1-" + uuid.uuid4().hex[:6], "content": "通知中心联调1", "type": "系统", "level": "提示", "userId": 5
+}), lambda d: d["created"] == 1 and d["targets"] == 1)
+_p0_n2 = ok("R45 调度员定向发送第二条通知给操作工", call("POST", "/notifications/send", DIS, {
+    "title": "P0测试通知-2-" + uuid.uuid4().hex[:6], "content": "通知中心联调2", "type": "系统", "level": "警告", "userId": 5
+}), lambda d: d["created"] == 1)
+_p0_n_all = ok("R46 管理员群发通知覆盖全部角色用户", call("POST", "/notifications/send", ADM, {
+    "title": "P0测试通知-全体-" + uuid.uuid4().hex[:6], "content": "全体通知联调", "type": "系统", "level": "提示"
+}), lambda d: d["created"] == d["targets"] and d["targets"] >= 5)
+_p0_list = ok("R47 操作工未读列表只返回本人的未读通知", call("GET", "/notifications?status=未读&type=系统&limit=100", OPR),
+              lambda d: len(d) >= 2 and all(x["userId"] == 5 and x["status"] == "未读" for x in d)
+              and any(x["title"].startswith("P0测试通知-1-") for x in d) and any(x["title"].startswith("P0测试通知-2-") for x in d))
+_p0_sum1 = ok("R48 发送后操作工未读数增加 3（两条定向通知 + 一条群发各得一条）", call("GET", "/notifications/summary", OPR),
+              lambda d: d["unread"] == _p0_unread0 + 3)
+_p0_target = next((x for x in _p0_list if x["title"].startswith("P0测试通知-1-")), None)
+P0_NOTIF_ID = _p0_target["id"] if _p0_target else None
+err("R49 工程师不能标记他人通知为已读", call("POST", f"/notifications/{P0_NOTIF_ID}/read", ENG), 403)
+_p0_read = ok("R50 操作工标记单条通知已读", call("POST", f"/notifications/{P0_NOTIF_ID}/read", OPR),
+              lambda d: d["status"] == "已读" and d.get("readAt"))
+_p0_allread = ok("R51 操作工一键全部已读返回更新条数", call("POST", "/notifications/read-all", OPR),
+                 lambda d: d["updated"] >= 1)
+_p0_sum2 = ok("R52 全部已读后操作工未读数为 0", call("GET", "/notifications/summary", OPR), lambda d: d["unread"] == 0)
+_p0_type_list = ok("R53 通知列表按类型筛选（风险通知）返回匹配记录", call("GET", "/notifications?type=风险&limit=20", ADM),
+                   lambda d: all(x["type"] == "风险" for x in d))
+
+# =====================================================================
 # 清理：恢复工单/日志/备件消耗到测试前状态，恢复库存，删除测试用户与上传文件
 print("\n========== 清理测试数据 ==========")
 conn = db(); cur = conn.cursor()
+cur.execute("DELETE FROM notification WHERE id > %s", (START_NOTIF_ID,))
+cur.execute("DELETE FROM device_risk_alert WHERE id > %s", (START_RISK_ALERT_ID,))
+cur.execute("DELETE FROM device_maintenance_record WHERE linked_order_id > %s", (START_MAX_ID,))
+cur.execute("DELETE FROM device_risk_alert WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P0-%')")
+cur.execute("DELETE FROM alert_record WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P0-%')")
+cur.execute("DELETE FROM device_telemetry WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P0-%')")
+cur.execute("DELETE FROM device_maintenance_record WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P0-%')")
+cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P0-%')")
+cur.execute("DELETE FROM device WHERE device_no LIKE 'T-P0-%'")
+cur.execute("DELETE FROM on_call_schedule WHERE remark LIKE 'P0测试值班%'")
 cur.execute("DELETE FROM device_risk_alert WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-RISK-%')")
 cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-RISK-%')")
 cur.execute("DELETE FROM device WHERE device_no LIKE 'T-RISK-%'")
@@ -1245,8 +1454,11 @@ _t2 = cur.execute("SELECT id FROM sys_tenant WHERE code=%s", (T2_CODE,))
 _t2_row = cur.fetchone()
 if _t2_row:
     _t2id = _t2_row[0]
+    cur.execute("DELETE FROM notification WHERE tenant_id=%s", (_t2id,))
     cur.execute("DELETE FROM device_risk_alert WHERE tenant_id=%s", (_t2id,))
     cur.execute("DELETE FROM alert_record WHERE tenant_id=%s", (_t2id,))
+    cur.execute("DELETE FROM device_telemetry WHERE tenant_id=%s", (_t2id,))
+    cur.execute("DELETE FROM device_maintenance_record WHERE tenant_id=%s", (_t2id,))
     cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE tenant_id=%s)", (_t2id,))
     cur.execute("DELETE FROM device WHERE tenant_id=%s", (_t2id,))
     cur.execute("DELETE FROM device_category WHERE tenant_id=%s", (_t2id,))

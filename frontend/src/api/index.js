@@ -163,3 +163,31 @@ export const updateCollabStatus = (id, data) => request.put(`/command/collabs/${
 export const getTenants = () => request.get('/tenants')
 export const createTenant = (data) => request.post('/tenants', data)
 export const updateTenantStatus = (id, status) => request.put(`/tenants/${id}/status`, { status })
+
+// ---- P0：遥测时序 / 设备健康档案 / 维保记录 ----
+export const getTelemetryOverview = () => request.get('/telemetry/overview')
+export const ingestTelemetry = (data) => request.post('/telemetry/ingest', data)
+export const getDeviceTelemetry = (id, params) => request.get(`/devices/${id}/telemetry`, { params })
+export const getHealthProfile = (id) => request.get(`/devices/${id}/health-profile`)
+export const getMaintenanceRecords = (id) => request.get(`/devices/${id}/maintenance-records`)
+export const addMaintenanceRecord = (id, data) => request.post(`/devices/${id}/maintenance-records`, data)
+
+// ---- P0：风险提醒转预防性工单 ----
+export const convertRiskAlertToWorkOrder = (id) => request.post(`/risk/alerts/${id}/to-work-order`, {})
+
+// ---- P0：SLA / 值班 / 统一通知中心 ----
+export const getSlaOverview = () => request.get('/sla/overview')
+export const getSlaPolicies = () => request.get('/sla/policies')
+export const updateSlaPolicy = (urgency, data) => request.put(`/sla/policies/${urgency}`, data)
+export const evaluateSla = () => request.post('/sla/evaluate', {})
+export const getOnCallList = (params) => request.get('/oncall', { params })
+export const getOnCallToday = () => request.get('/oncall/today')
+export const getOnCallCurrent = () => request.get('/oncall/current')
+export const saveOnCall = (data) => request.post('/oncall', data)
+export const updateOnCall = (id, data) => request.put(`/oncall/${id}`, data)
+export const deleteOnCall = (id) => request.delete(`/oncall/${id}`)
+export const getNotifications = (params) => request.get('/notifications', { params })
+export const getNotificationSummary = () => request.get('/notifications/summary')
+export const readNotification = (id) => request.post(`/notifications/${id}/read`, {})
+export const readAllNotifications = () => request.post('/notifications/read-all', {})
+export const sendNotification = (data) => request.post('/notifications/send', data)

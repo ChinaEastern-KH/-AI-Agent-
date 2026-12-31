@@ -27,6 +27,30 @@
       <el-header class="header">
         <div class="header-title">{{ route.meta.title || '工作台' }}</div>
         <div class="header-right">
+          <el-popover v-model:visible="notifPopVisible" placement="bottom-end" :width="380" trigger="click" @show="loadNotif">
+            <template #reference>
+              <span class="notif-bell" title="通知中心">
+                <el-badge :value="unread" :hidden="!unread" :max="99">
+                  <el-icon :size="19"><Bell /></el-icon>
+                </el-badge>
+              </span>
+            </template>
+            <div class="notif-panel">
+              <div class="notif-panel-head">
+                <b>通知中心</b>
+                <el-button link type="primary" size="small" @click="goNotifications">查看全部</el-button>
+              </div>
+              <div v-if="!notifRows.length" class="notif-empty">暂无未读通知</div>
+              <div v-for="n in notifRows" :key="n.id" class="notif-item" @click="openNotif(n)">
+                <div class="notif-item-title">
+                  <el-tag size="small" :type="n.level === '严重' ? 'danger' : (n.level === '警告' ? 'warning' : 'info')">{{ n.type }}</el-tag>
+                  <span>{{ n.title }}</span>
+                </div>
+                <div class="notif-item-content">{{ n.content }}</div>
+                <div class="notif-item-time">{{ n.createdAt }}</div>
+              </div>
+            </div>
+          </el-popover>
           <span class="tenant-pill" v-if="store.user?.tenantName">租户：{{ store.user.tenantName }}</span>
           <span class="ai-pill" :class="{ off: !aiOnline }">
             <i class="dot"></i>{{ aiOnline ? 'AI 服务在线' : 'AI 服务离线（工单正常）' }}
@@ -57,12 +81,15 @@
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore, ROLE_LABELS } from '../stores/user'
-import { getAiStatus } from '../api'
+import { getAiStatus, getNotificationSummary, getNotifications, readNotification } from '../api'
 
 const route = useRoute()
 const router = useRouter()
 const store = useUserStore()
 const aiOnline = ref(false)
+const unread = ref(0)
+const notifRows = ref([])
+const notifPopVisible = ref(false)
 let timer = null
 
 const allMenus = [
@@ -72,6 +99,8 @@ const allMenus = [
   { path: '/devices', title: '设备台账', icon: 'Monitor' },
   { path: '/work-orders', title: '工单管理', icon: 'Tickets' },
   { path: '/alerts', title: '预警中心', icon: 'Bell', roles: ['ADMIN', 'DISPATCHER', 'ENGINEER'] },
+  { path: '/sla', title: 'SLA 与值班', icon: 'AlarmClock', roles: ['ADMIN', 'DISPATCHER'] },
+  { path: '/notifications', title: '通知中心', icon: 'Message', roles: ['ADMIN', 'DISPATCHER', 'ENGINEER'] },
   { path: '/stats', title: '绩效统计', icon: 'DataAnalysis', roles: ['ADMIN', 'DISPATCHER'] },
   { path: '/ai', title: 'AI 智能诊断', icon: 'ChatDotRound' },
   { path: '/knowledge', title: '知识库管理', icon: 'Collection', roles: ['ADMIN', 'DISPATCHER', 'ENGINEER'] },
@@ -99,6 +128,37 @@ async function refreshAiStatus() {
   }
 }
 
+async function refreshSummary() {
+  try {
+    const s = await getNotificationSummary()
+    unread.value = s?.unread || 0
+  } catch (e) {
+    unread.value = 0
+  }
+}
+
+async function loadNotif() {
+  try {
+    notifRows.value = (await getNotifications({ status: '未读', limit: 5 })) || []
+  } catch (e) {
+    notifRows.value = []
+  }
+  refreshSummary()
+}
+
+function goNotifications() {
+  notifPopVisible.value = false
+  router.push('/notifications')
+}
+
+async function openNotif(n) {
+  notifPopVisible.value = false
+  try { await readNotification(n.id) } catch (e) { /* ignore */ }
+  if (n.link) router.push(n.link)
+  else refreshSummary()
+  loadNotif()
+}
+
 function onCommand(cmd) {
   if (cmd === 'logout') {
     store.logout()
@@ -108,7 +168,11 @@ function onCommand(cmd) {
 
 onMounted(() => {
   refreshAiStatus()
-  timer = setInterval(refreshAiStatus, 30000)
+  refreshSummary()
+  timer = setInterval(() => {
+    refreshAiStatus()
+    refreshSummary()
+  }, 30000)
 })
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
@@ -151,4 +215,14 @@ onBeforeUnmount(() => {
 .user-chip { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: #3b312a; font-size: 14px; }
 .avatar { width: 30px; height: 30px; border-radius: 50%; background: #8c1d25; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; }
 .main { background: #f6f1e8; padding: 20px 22px; overflow-y: auto; }
+.notif-bell { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; cursor: pointer; color: #4a3f35; background: #f7f0e6; border: 1px solid #eadfd0; }
+.notif-bell:hover { color: #8c1d25; border-color: #d9bda0; }
+.notif-panel { display: flex; flex-direction: column; gap: 6px; }
+.notif-panel-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid #eee3d2; }
+.notif-empty { text-align: center; color: #9a8d7d; font-size: 12.5px; padding: 18px 0; }
+.notif-item { padding: 7px 8px; border-radius: 8px; cursor: pointer; background: #fbf7ef; }
+.notif-item:hover { background: #f6ead9; }
+.notif-item-title { display: flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; color: #3b312a; }
+.notif-item-content { font-size: 12px; color: #5c4f42; margin-top: 3px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.notif-item-time { font-size: 11px; color: #9a8d7d; margin-top: 2px; }
 </style>

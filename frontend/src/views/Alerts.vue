@@ -214,13 +214,17 @@
         </el-table-column>
         <el-table-column prop="summary" label="风险摘要" min-width="230" show-overflow-tooltip />
         <el-table-column prop="triggeredAt" label="触发时间" width="150" />
-        <el-table-column label="操作" width="132" fixed="right">
+        <el-table-column label="操作" width="186" fixed="right">
           <template #default="{ row }">
             <template v-if="row.status === '未处理'">
+              <el-button v-if="canIgnore" link type="danger" @click="doConvertRisk(row)">转工单</el-button>
               <el-button v-if="canHandle" link type="primary" @click="doHandleRisk(row, false)">处理</el-button>
               <el-button v-if="canIgnore" link type="warning" @click="doHandleRisk(row, true)">忽略</el-button>
             </template>
-            <span v-else class="muted">{{ row.handlerName || '—' }}<template v-if="row.handledAt"> · {{ (row.handledAt || '').slice(5, 16) }}</template></span>
+            <template v-else>
+              <el-button v-if="row.workOrderNo" link type="success" @click="goOrder(row.workOrderId)">{{ row.workOrderNo }}</el-button>
+              <span v-else class="muted">{{ row.handlerName || '—' }}<template v-if="row.handledAt"> · {{ (row.handledAt || '').slice(5, 16) }}</template></span>
+            </template>
           </template>
         </el-table-column>
       </el-table>
@@ -284,11 +288,13 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '../stores/user'
 import { getAlerts, getAlertSummary, evaluateAlerts, handleAlert, ignoreAlert, getAlertRules, updateAlertRule,
-  getRiskOverview, getRiskAlerts, evaluateRisk, handleRiskAlert, ignoreRiskAlert } from '../api'
+  getRiskOverview, getRiskAlerts, evaluateRisk, handleRiskAlert, ignoreRiskAlert, convertRiskAlertToWorkOrder } from '../api'
 
+const router = useRouter()
 const store = useUserStore()
 const isAdmin = computed(() => store.isAdmin)
 const canEvaluate = computed(() => store.hasRole('ADMIN', 'DISPATCHER'))
@@ -381,6 +387,25 @@ async function doHandleRisk(row, ignore) {
   if (ignore) await ignoreRiskAlert(row.id, note)
   else await handleRiskAlert(row.id, note)
   ElMessage.success(ignore ? '已忽略该风险提醒' : '已处理该风险提醒')
+  await loadRisk()
+}
+
+function goOrder(id) {
+  if (id) router.push(`/work-orders/${id}`)
+}
+
+async function doConvertRisk(row) {
+  try {
+    await ElMessageBox.confirm(
+      `将设备「${row.deviceName}」的${row.riskLevel}风险提醒转为预防性检修工单（紧急度：高）？生成后提醒自动置为已处理。`,
+      `转预防性工单 · ${row.riskNo}`,
+      { confirmButtonText: '确认转工单', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch (e) {
+    return
+  }
+  const res = await convertRiskAlertToWorkOrder(row.id)
+  ElMessage.success(res.created ? `已生成预防性检修工单 ${res.workOrderNo}` : `该提醒已关联工单 ${res.workOrderNo}`)
   await loadRisk()
 }
 

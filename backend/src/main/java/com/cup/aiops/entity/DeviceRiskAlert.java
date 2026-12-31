@@ -31,6 +31,8 @@ public class DeviceRiskAlert {
     private String handlerName;
     private LocalDateTime handledAt;
     private String handleNote;
+    private Long workOrderId;
+    private String workOrderNo;
     private LocalDateTime triggeredAt;
     private LocalDateTime createdAt;
 }

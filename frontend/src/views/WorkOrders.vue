@@ -22,7 +22,12 @@
 
       <el-table :data="rows" v-loading="loading" stripe @row-click="(row) => $router.push(`/work-orders/${row.id}`)" style="cursor: pointer">
         <el-table-column prop="orderNo" label="工单号" width="140" />
-        <el-table-column prop="title" label="标题" min-width="180" show-overflow-tooltip />
+        <el-table-column label="标题" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">
+            <el-tag v-if="row.sourceType && row.sourceType !== '报修'" size="small" type="danger" effect="plain" style="margin-right: 6px">{{ row.sourceType === 'RISK_ALERT' ? '预防性检修' : row.sourceType }}</el-tag>
+            <span>{{ row.title }}</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="deviceName" label="设备" min-width="110" />
         <el-table-column prop="faultType" label="故障类型" width="110" />
         <el-table-column label="紧急度" width="80">
@@ -33,6 +38,16 @@
         <el-table-column label="状态" width="92">
           <template #default="{ row }">
             <el-tag size="small" :type="STATUS_TAG_TYPE[row.status] || 'info'">{{ STATUS_LABELS[row.status] || row.status }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="SLA" width="104">
+          <template #default="{ row }">
+            <el-tooltip :disabled="!row.slaStatus" :content="`响应截止 ${row.slaResponseDue || '-'} / 解决截止 ${row.slaResolveDue || '-'}`" placement="top">
+              <el-tag v-if="row.slaStatus" size="small" :type="row.slaStatus.includes('超时') ? 'danger' : row.slaStatus === '即将超时' ? 'warning' : row.slaStatus === '已完成' ? 'success' : 'info'" effect="plain">
+                {{ row.slaStatus }}{{ row.slaOverdueMinutes > 0 ? ` ${row.slaOverdueMinutes}m` : '' }}
+              </el-tag>
+              <span v-else class="muted">-</span>
+            </el-tooltip>
           </template>
         </el-table-column>
         <el-table-column label="上报人" width="90">

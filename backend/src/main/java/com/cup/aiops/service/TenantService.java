@@ -89,6 +89,13 @@ public class TenantService {
                 "INSERT INTO alert_rule (tenant_id, rule_code, rule_name, rule_type, metric_key, operator, warn_value, crit_value, unit, enabled, description) "
                         + "SELECT ?, rule_code, rule_name, rule_type, metric_key, operator, warn_value, crit_value, unit, enabled, description "
                         + "FROM alert_rule WHERE tenant_id = 1", tid);
+        // 复制默认租户的 SLA 策略模板（高/中/低三档）
+        try {
+            jdbcTemplate.update("INSERT IGNORE INTO sla_policy (tenant_id, urgency, respond_minutes, resolve_minutes, enabled, description) "
+                    + "SELECT ?, urgency, respond_minutes, resolve_minutes, enabled, description FROM sla_policy WHERE tenant_id = 1", tid);
+        } catch (Exception ignored) {
+            // 老库尚未初始化 sla_policy 时由 SlaService 启动时自动补齐
+        }
         String pwd = passwordEncoder.encode(adminPassword);
         jdbcTemplate.update(
                 "INSERT INTO sys_user (tenant_id, username, password, real_name, status, created_at, updated_at) VALUES (?, ?, ?, ?, 1, NOW(), NOW())",

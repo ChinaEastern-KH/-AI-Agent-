@@ -10,6 +10,7 @@ import com.cup.aiops.entity.AlertRule;
 import com.cup.aiops.entity.Device;
 import com.cup.aiops.entity.DeviceMetric;
 import com.cup.aiops.entity.DeviceRiskAlert;
+import com.cup.aiops.entity.DeviceTelemetry;
 import com.cup.aiops.entity.SysTenant;
 import com.cup.aiops.entity.WorkOrder;
 import com.cup.aiops.mapper.AlertRecordMapper;
@@ -17,6 +18,7 @@ import com.cup.aiops.mapper.AlertRuleMapper;
 import com.cup.aiops.mapper.DeviceMapper;
 import com.cup.aiops.mapper.DeviceMetricMapper;
 import com.cup.aiops.mapper.DeviceRiskAlertMapper;
+import com.cup.aiops.mapper.DeviceTelemetryMapper;
 import com.cup.aiops.mapper.SysTenantMapper;
 import com.cup.aiops.mapper.WorkOrderMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -77,6 +79,8 @@ public class RiskService {
     private final AlertRecordMapper alertRecordMapper;
     private final WorkOrderMapper workOrderMapper;
     private final DeviceRiskAlertMapper riskAlertMapper;
+    private final DeviceTelemetryMapper telemetryMapper;
+    private final NotificationService notificationService;
     private final SysTenantMapper tenantMapper;
     private final ObjectMapper objectMapper;
 
@@ -170,6 +174,7 @@ public class RiskService {
                     applyAlertFields(open, a, now, true);
                     riskAlertMapper.updateById(open);
                     escalated++;
+                    notifyRiskAlert(open, now, true);
                 } else if (open.getRiskScore() == null || Math.abs(open.getRiskScore().doubleValue() - a.score) >= 0.1) {
                     // 同一未处理提醒：风险分变化时同步最新评分与证据，不重复生成
                     applyAlertFields(open, a, open.getTriggeredAt(), false);
@@ -192,6 +197,7 @@ public class RiskService {
             openMap.put(deviceId, rec);
             lastMap.put(deviceId, rec);
             created++;
+            notifyRiskAlert(rec, now, false);
         }
         long open = riskAlertMapper.selectCount(new LambdaQueryWrapper<DeviceRiskAlert>()
                 .eq(DeviceRiskAlert::getStatus, "未处理"));
@@ -209,6 +215,55 @@ public class RiskService {
         result.put("open", open);
         result.put("durationMs", System.currentTimeMillis() - start);
         return result;
+    }
+
+    /** 高风险提醒实时推送到统一通知中心（管理员/调度员），同一提醒同一等级只通知一次 */
+    private void notifyRiskAlert(DeviceRiskAlert rec, LocalDateTime now, boolean escalated) {
+        try {
+            java.util.Set<Long> targets = notificationService.userIdsByRoles("ADMIN", "DISPATCHER");
+            if (targets.isEmpty()) return;
+            String prefix = "RISK:" + rec.getRiskNo() + ":" + rec.getRiskLevel() + (escalated ? ":ESC" : "");
+            notificationService.notifyUsers(targets,
+                    "【设备风险" + rec.getRiskLevel() + "】" + rec.getDeviceName() + "（" + num(rec.getRiskScore().doubleValue()) + " 分）",
+                    rec.getSummary() + "；建议：" + rec.getSuggestion() + "（" + rec.getRiskWindow() + "）",
+                    "风险", "紧急".equals(rec.getRiskLevel()) ? "严重" : "警告",
+                    "RISK_ALERT", rec.getId(), "/alerts", prefix);
+        } catch (Exception e) {
+            log.warn("风险提醒写入通知中心失败：{}", e.getMessage());
+        }
+    }
+
+    /** 单台设备风险评分（设备健康档案用；停用/报废设备返回 monitored=false） */
+    public Map<String, Object> deviceAssessment(Long deviceId) {
+        List<Device> allDevices = deviceMapper.selectList(new LambdaQueryWrapper<Device>().orderByAsc(Device::getId));
+        List<Assessment> assessments = assessAll(allDevices);
+        for (Assessment a : assessments) {
+            if (a.device.getId().equals(deviceId)) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("monitored", true);
+                m.put("deviceId", a.device.getId());
+                m.put("riskScore", BigDecimal.valueOf(a.score).setScale(1, RoundingMode.HALF_UP));
+                m.put("healthScore", BigDecimal.valueOf(Math.max(0, 100 - a.score)).setScale(1, RoundingMode.HALF_UP));
+                m.put("riskLevel", a.level);
+                m.put("riskWindow", a.riskWindow);
+                m.put("summary", a.summary);
+                m.put("suggestion", a.suggestion);
+                m.put("factors", a.factors);
+                m.put("evaluatedAt", DT.format(LocalDateTime.now()));
+                return m;
+            }
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("monitored", false);
+        m.put("deviceId", deviceId);
+        m.put("riskScore", 0);
+        m.put("healthScore", 0);
+        m.put("riskLevel", "未监控");
+        m.put("riskWindow", "-");
+        m.put("summary", "设备已停用/报废，不参与运行风险评分");
+        m.put("suggestion", "确认设备是否报废；如恢复使用请修改设备状态");
+        m.put("factors", List.of());
+        return m;
     }
 
     private String suppressedReason(DeviceRiskAlert last, Assessment a) {
@@ -373,6 +428,14 @@ public class RiskService {
             history.computeIfAbsent(key, k -> new ArrayList<>()).add(m);
             latest.put(key, m);
         }
+        // P0：遥测时序历史（近 72h）优先用于劣化趋势计算，解决原快照数据趋势样本不足的问题
+        Map<String, List<DeviceTelemetry>> telHistory = new HashMap<>();
+        LocalDateTime telSince = LocalDateTime.now().minusHours(72);
+        for (DeviceTelemetry t : telemetryMapper.selectList(new LambdaQueryWrapper<DeviceTelemetry>()
+                .ge(DeviceTelemetry::getCollectedAt, telSince)
+                .orderByAsc(DeviceTelemetry::getCollectedAt).orderByAsc(DeviceTelemetry::getId))) {
+            telHistory.computeIfAbsent(t.getDeviceId() + "|" + t.getMetricKey(), k -> new ArrayList<>()).add(t);
+        }
         Map<Long, Integer> severeOpenByDevice = new HashMap<>();
         for (AlertRecord a : alertRecordMapper.selectList(new LambdaQueryWrapper<AlertRecord>()
                 .eq(AlertRecord::getStatus, "未处理").eq(AlertRecord::getLevel, "严重"))) {
@@ -381,7 +444,10 @@ public class RiskService {
         Map<Long, Integer> faultCountByDevice = new HashMap<>();
         LocalDateTime windowStart = LocalDateTime.now().minusDays(FAULT_WINDOW_DAYS);
         for (WorkOrder o : workOrderMapper.selectList(new LambdaQueryWrapper<WorkOrder>()
-                .ge(WorkOrder::getCreatedAt, windowStart).ne(WorkOrder::getStatus, "已取消"))) {
+                .ge(WorkOrder::getCreatedAt, windowStart).ne(WorkOrder::getStatus, "已取消")
+                // 预防性检修工单由风险提醒派生，不回流计入「故障频次」，避免工单自增风险导致循环提醒
+                .and(w -> w.isNull(WorkOrder::getFaultType).or().ne(WorkOrder::getFaultType, "预防性维护"))
+                .and(w -> w.isNull(WorkOrder::getSourceType).or().ne(WorkOrder::getSourceType, "RISK_ALERT")))) {
             faultCountByDevice.merge(o.getDeviceId(), 1, Integer::sum);
         }
 
@@ -389,13 +455,14 @@ public class RiskService {
         for (Device d : allDevices) {
             // 停用/报废设备不产生运行风险，避免占用风险提醒
             if (!"正常".equals(d.getStatus()) && !"维修中".equals(d.getStatus())) continue;
-            out.add(assessDevice(d, metricRules, latest, history, severeOpenByDevice, faultCountByDevice));
+            out.add(assessDevice(d, metricRules, latest, history, telHistory, severeOpenByDevice, faultCountByDevice));
         }
         return out;
     }
 
     private Assessment assessDevice(Device d, Map<String, AlertRule> metricRules, Map<String, DeviceMetric> latest,
-                                   Map<String, List<DeviceMetric>> history, Map<Long, Integer> severeOpenByDevice,
+                                   Map<String, List<DeviceMetric>> history, Map<String, List<DeviceTelemetry>> telHistory,
+                                   Map<Long, Integer> severeOpenByDevice,
                                    Map<Long, Integer> faultCountByDevice) {
         List<Map<String, Object>> factors = new ArrayList<>();
         List<String> positiveDetails = new ArrayList<>();
@@ -445,21 +512,37 @@ public class RiskService {
         String trendMetricText = "";
         double trendWorsen = 0;
         for (Map.Entry<String, AlertRule> e : metricRules.entrySet()) {
-            List<DeviceMetric> list = history.get(d.getId() + "|" + e.getKey());
-            if (list == null || list.size() < 2) continue;
-            hasMulti = true;
-            DeviceMetric prev = list.get(list.size() - 2);
-            DeviceMetric last = list.get(list.size() - 1);
-            if (prev.getMetricValue() == null || last.getMetricValue() == null) continue;
+            String hKey = d.getId() + "|" + e.getKey();
+            List<DeviceTelemetry> tList = telHistory.get(hKey);
+            List<DeviceMetric> list = history.get(hKey);
+            double prevVal, lastVal;
+            String lastUnit;
+            if (tList != null && tList.size() >= 2) {
+                hasMulti = true;
+                prevVal = tList.get(tList.size() - 2).getMetricValue().doubleValue();
+                lastVal = tList.get(tList.size() - 1).getMetricValue().doubleValue();
+                lastUnit = tList.get(tList.size() - 1).getUnit();
+            } else if (list != null && list.size() >= 2) {
+                hasMulti = true;
+                DeviceMetric prev = list.get(list.size() - 2);
+                DeviceMetric last = list.get(list.size() - 1);
+                if (prev.getMetricValue() == null || last.getMetricValue() == null) continue;
+                prevVal = prev.getMetricValue().doubleValue();
+                lastVal = last.getMetricValue().doubleValue();
+                lastUnit = last.getUnit();
+            } else {
+                continue;
+            }
             double warn = e.getValue().getWarnValue().doubleValue();
             if (warn <= 0) continue;
             String op = e.getValue().getOperator() == null ? ">" : e.getValue().getOperator().trim();
-            double delta = last.getMetricValue().doubleValue() - prev.getMetricValue().doubleValue();
+            double delta = lastVal - prevVal;
             double worsen = op.startsWith(">") ? delta / warn : -delta / warn;
             if (worsen > trendWorsen) {
                 trendWorsen = worsen;
-                trendMetricText = topMetricName(last, e.getValue()) + " 较上次恶化 " + num(Math.abs(delta))
-                        + (StringUtils.hasText(last.getUnit()) ? last.getUnit() : "");
+                trendMetricText = (StringUtils.hasText(e.getValue().getRuleName()) ? e.getValue().getRuleName() : e.getValue().getMetricKey())
+                        + " 较上次恶化 " + num(Math.abs(delta))
+                        + (StringUtils.hasText(lastUnit) ? lastUnit : "");
             }
         }
         if (hasMulti && trendWorsen > 0) {

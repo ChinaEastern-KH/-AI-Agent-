@@ -51,7 +51,7 @@
     </div>
 
     <!-- 详情抽屉 -->
-    <el-drawer v-model="drawerVisible" :title="drawerTitle" size="540px">
+    <el-drawer v-model="drawerVisible" :title="drawerTitle" size="700px">
       <div v-if="detail.device" class="detail">
         <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="设备编号">{{ detail.device.deviceNo }}</el-descriptions-item>
@@ -82,6 +82,84 @@
           <el-table-column prop="collectedAt" label="采集时间" width="160" />
         </el-table>
         <p class="muted" style="margin-top: 10px">提示：振动为 0 或温度异常通常表示该设备处于停用 / 维修状态或存在隐患。</p>
+
+        <template v-if="health">
+          <div class="health-card">
+            <div class="health-top">
+              <div>
+                <div class="health-score-label">设备健康分</div>
+                <div class="health-score" :style="{ color: riskColor(health.risk.riskLevel) }">{{ health.risk.healthScore }}<small> / 100</small></div>
+              </div>
+              <div class="health-right">
+                <el-tag :type="riskTagType(health.risk.riskLevel)" effect="dark">{{ health.risk.riskLevel }}</el-tag>
+                <div class="muted" style="margin-top: 4px">风险分 {{ health.risk.riskScore }} · {{ health.risk.riskWindow }}</div>
+              </div>
+            </div>
+            <div class="muted health-summary">{{ health.risk.summary }}</div>
+            <div class="muted health-summary">处置建议：{{ health.risk.suggestion }}</div>
+            <div class="health-stats">
+              <div><b>{{ health.stats.totalOrders }}</b><span>历史工单</span></div>
+              <div><b>{{ health.stats.faultCount30d }}</b><span>近30天故障</span></div>
+              <div><b>{{ health.stats.avgRepairHours }}h</b><span>平均修复</span></div>
+              <div><b>{{ health.stats.maintenanceRecords }}</b><span>维保记录</span></div>
+            </div>
+          </div>
+
+          <div v-if="health.telemetry && health.telemetry.series && health.telemetry.series.length" class="health-section">
+            <h4 class="sub-title">近 24 小时遥测趋势 <span class="muted" style="font-weight:400">（共 {{ health.telemetry.totalPoints }} 个时序点）</span></h4>
+            <div v-for="s in health.telemetry.series" :key="s.metricKey" class="trend-card">
+              <div class="trend-head">
+                <span><b>{{ s.metricName }}</b> <span class="muted">{{ s.count }} 点</span></span>
+                <span>
+                  最新 <b>{{ s.latest }} {{ s.unit || '' }}</b>
+                  <span class="muted" style="margin-left:8px">均值 {{ s.avg }} / 最高 {{ s.max }}</span>
+                  <el-tag size="small" :type="Number(s.changePct) > 0 ? 'danger' : 'success'" effect="plain" style="margin-left:8px">{{ Number(s.changePct) > 0 ? '+' : '' }}{{ s.changePct }}%</el-tag>
+                </span>
+              </div>
+              <svg class="spark" viewBox="0 0 320 80" preserveAspectRatio="none">
+                <polyline :points="sparkPoints(s)" fill="none" stroke="#8c1d25" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+              </svg>
+              <div class="trend-foot muted">
+                区间 {{ s.min }} ~ {{ s.max }} {{ s.unit || '' }}
+                <template v-if="s.warnValue != null"> · 警告阈值 {{ s.warnValue }} / 严重阈值 {{ s.critValue }} {{ s.unit || '' }}</template>
+                <template v-else> · 暂无匹配阈值规则</template>
+              </div>
+            </div>
+          </div>
+
+          <div class="health-section">
+            <h4 class="sub-title">维保计划与记录 <span class="muted" style="font-weight:400">（{{ health.maintenance.dueText }}）</span></h4>
+            <div class="maint-line">
+              <span class="muted">上次保养 {{ health.maintenance.lastMaintenanceDate || '-' }} · 周期 {{ health.maintenance.maintenanceCycleDays || '-' }} 天 · 下次到期 {{ health.maintenance.nextDueDate || '-' }}</span>
+              <el-button v-if="canMaintain" size="small" type="primary" plain @click="openMaint">登记维保记录</el-button>
+            </div>
+            <el-table v-if="health.maintenance.records && health.maintenance.records.length" :data="health.maintenance.records" size="small" border>
+              <el-table-column prop="maintenanceType" label="类型" width="70" />
+              <el-table-column prop="title" label="内容" min-width="140" show-overflow-tooltip />
+              <el-table-column prop="maintenanceDate" label="日期" width="100" />
+              <el-table-column prop="technicianName" label="执行人" width="80" />
+              <el-table-column prop="cost" label="费用" width="72" />
+            </el-table>
+            <div v-else class="muted" style="font-size:12px;margin:4px 0">暂无维保记录（工单归档后会自动沉淀一条维修记录）</div>
+          </div>
+
+          <div class="health-section">
+            <h4 class="sub-title">全生命周期时间线 <span class="muted" style="font-weight:400">（{{ health.timeline.length }} 条事件）</span></h4>
+            <div class="timeline">
+              <div v-for="(e, idx) in health.timeline" :key="idx" class="tl-item">
+                <span class="tl-dot" :class="'cat-' + e.category"></span>
+                <div class="tl-body">
+                  <div class="tl-head">
+                    <b>{{ e.title }}</b>
+                    <el-tag v-if="e.tag" size="small" effect="plain" type="info">{{ e.tag }}</el-tag>
+                    <span class="muted tl-time">{{ e.timeText }}</span>
+                  </div>
+                  <div class="muted tl-content">{{ e.content }}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
       </div>
     </el-drawer>
 
@@ -153,6 +231,39 @@
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
+
+    <!-- 登记维保记录 -->
+    <el-dialog v-model="maintVisible" title="登记维保记录" width="520px">
+      <el-form :model="maintForm" label-width="96px" size="small">
+        <el-form-item label="维保类型">
+          <el-select v-model="maintForm.maintenanceType" style="width: 100%">
+            <el-option v-for="t in ['保养', '点检', '维修', '换件']" :key="t" :label="t" :value="t" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="标题">
+          <el-input v-model="maintForm.title" placeholder="如：季度润滑保养 / 更换空气滤芯" />
+        </el-form-item>
+        <el-form-item label="内容">
+          <el-input v-model="maintForm.content" type="textarea" :rows="2" placeholder="维保内容、更换配件、检查结果等" />
+        </el-form-item>
+        <el-form-item label="维保日期">
+          <el-date-picker v-model="maintForm.maintenanceDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="下次到期">
+          <el-date-picker v-model="maintForm.nextDueDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" placeholder="可选，填写后自动更新维保周期" />
+        </el-form-item>
+        <el-form-item label="费用(元)">
+          <el-input-number v-model="maintForm.cost" :min="0" :precision="2" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="停机(小时)">
+          <el-input-number v-model="maintForm.downtimeHours" :min="0" :precision="1" style="width: 100%" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="maintVisible = false">取消</el-button>
+        <el-button type="primary" :loading="maintSaving" @click="saveMaint">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -160,11 +271,73 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '../stores/user'
-import { getDevices, getDevice, getCategories, createDevice, updateDevice, deleteDevice, getDeviceQrcode } from '../api'
+import { getDevices, getDevice, getCategories, createDevice, updateDevice, deleteDevice, getDeviceQrcode,
+  getHealthProfile, addMaintenanceRecord } from '../api'
 
 const store = useUserStore()
 const STATUS_OPTIONS = ['正常', '维修中', '停用', '报废']
 const STATUS_TAG = { 正常: 'success', 维修中: 'warning', 停用: 'info', 报废: 'danger' }
+const canMaintain = computed(() => store.hasRole('ADMIN', 'DISPATCHER', 'ENGINEER'))
+const health = ref(null)
+const maintVisible = ref(false)
+const maintSaving = ref(false)
+const maintForm = reactive({
+  maintenanceType: '保养', title: '', content: '', maintenanceDate: '', nextDueDate: '', cost: 0, downtimeHours: 0
+})
+function riskColor(level) {
+  if (level === '紧急') return '#8c1d25'
+  if (level === '高风险') return '#c0392b'
+  if (level === '中风险') return '#b0741f'
+  if (level === '未监控') return '#7a7a7a'
+  return '#2f6b46'
+}
+function riskTagType(level) {
+  if (level === '紧急' || level === '高风险') return 'danger'
+  if (level === '中风险') return 'warning'
+  if (level === '未监控') return 'info'
+  return 'success'
+}
+function sparkPoints(s) {
+  const pts = s.points || []
+  if (!pts.length) return ''
+  const vals = pts.map((p) => Number(p.value))
+  const min = Math.min(...vals)
+  const max = Math.max(...vals)
+  const span = max - min || 1
+  return pts.map((p, i) => {
+    const x = 10 + (pts.length === 1 ? 150 : i / (pts.length - 1) * 300)
+    const y = 70 - (Number(p.value) - min) / span * 56
+    return `${x.toFixed(1)},${y.toFixed(1)}`
+  }).join(' ')
+}
+function todayStr() {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+function openMaint() {
+  Object.assign(maintForm, { maintenanceType: '保养', title: '', content: '', maintenanceDate: todayStr(), nextDueDate: '', cost: 0, downtimeHours: 0 })
+  maintVisible.value = true
+}
+async function saveMaint() {
+  if (!maintForm.title.trim()) { ElMessage.warning('请填写维保标题'); return }
+  maintSaving.value = true
+  try {
+    await addMaintenanceRecord(detail.device.id, { ...maintForm, title: maintForm.title.trim() })
+    ElMessage.success('维保记录已登记，设备维保基准日期已更新')
+    maintVisible.value = false
+    await loadHealth(detail.device.id)
+    load()
+  } finally {
+    maintSaving.value = false
+  }
+}
+async function loadHealth(id) {
+  try {
+    health.value = await getHealthProfile(id)
+  } catch (e) {
+    health.value = null
+  }
+}
 
 const loading = ref(false)
 const rows = ref([])
@@ -220,8 +393,9 @@ function search() {
 async function openDetail(row) {
   detail.device = null
   detail.metrics = []
+  health.value = null
   drawerVisible.value = true
-  const res = await getDevice(row.id)
+  const [res] = await Promise.all([getDevice(row.id), loadHealth(row.id)])
   detail.device = res.device
   detail.metrics = res.metrics || []
 }
@@ -288,4 +462,35 @@ onMounted(async () => {
 .sub-title { margin: 6px 0 0; font-size: 14px; color: #3b312a; }
 .qr-box { display: flex; flex-direction: column; align-items: center; padding: 8px 0 4px; }
 .qr-img { width: 220px; height: 220px; border: 1px solid #eadfd0; border-radius: 10px; padding: 8px; background: #fff; }
+.health-card { background: #fbf7ef; border: 1px solid #eadfd0; border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.health-top { display: flex; justify-content: space-between; align-items: flex-start; }
+.health-score-label { font-size: 12px; color: #8a7b6c; }
+.health-score { font-size: 30px; font-weight: 800; line-height: 1.2; }
+.health-score small { font-size: 12px; color: #9a8d7d; font-weight: 400; }
+.health-right { text-align: right; font-size: 12px; }
+.health-summary { font-size: 12.5px; line-height: 1.55; }
+.health-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 4px; }
+.health-stats > div { background: #fff; border: 1px solid #efe4d3; border-radius: 8px; padding: 6px 4px; text-align: center; }
+.health-stats b { display: block; font-size: 16px; color: #3b312a; }
+.health-stats span { font-size: 11px; color: #8a7b6c; }
+.health-section { display: flex; flex-direction: column; gap: 8px; }
+.trend-card { background: #fff; border: 1px solid #eee3d2; border-radius: 8px; padding: 8px 10px; }
+.trend-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 12.5px; flex-wrap: wrap; }
+.spark { width: 100%; height: 74px; background: linear-gradient(180deg, #fff8f2, #fff); border-radius: 6px; margin-top: 4px; }
+.trend-foot { font-size: 11.5px; }
+.maint-line { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; }
+.timeline { display: flex; flex-direction: column; gap: 0; padding-left: 4px; }
+.tl-item { display: flex; gap: 10px; position: relative; padding-bottom: 12px; }
+.tl-item:before { content: ''; position: absolute; left: 5px; top: 14px; bottom: 0; width: 1px; background: #e8dcc9; }
+.tl-item:last-child:before { display: none; }
+.tl-dot { width: 11px; height: 11px; border-radius: 50%; margin-top: 4px; flex: 0 0 auto; background: #b0741f; border: 2px solid #fff; box-shadow: 0 0 0 1px #e4d2b6; }
+.tl-dot.cat-WORK_ORDER { background: #8c1d25; }
+.tl-dot.cat-ALERT { background: #c0392b; }
+.tl-dot.cat-RISK { background: #d97706; }
+.tl-dot.cat-MAINTENANCE { background: #2f6b46; }
+.tl-dot.cat-DEVICE { background: #5b6b8c; }
+.tl-body { flex: 1; min-width: 0; }
+.tl-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.tl-time { font-size: 11.5px; margin-left: auto; }
+.tl-content { font-size: 12px; margin-top: 2px; line-height: 1.5; word-break: break-word; }
 </style>

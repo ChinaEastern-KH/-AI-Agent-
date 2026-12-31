@@ -139,6 +139,9 @@ CREATE TABLE work_order (
   satisfaction_comment VARCHAR(255)  DEFAULT NULL COMMENT '客户满意度评价内容',
   rated_at             DATETIME      DEFAULT NULL COMMENT '满意度评价时间',
   updated_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  source_type    VARCHAR(20)  DEFAULT '报修' COMMENT '来源：报修/风险预警/预防性维护/计划保养',
+  source_ref_id  BIGINT       DEFAULT NULL COMMENT '来源单据ID（如风险提醒ID）',
+  source_label   VARCHAR(120) DEFAULT NULL COMMENT '来源说明',
   PRIMARY KEY (id),
   UNIQUE KEY uk_order_no (order_no),
   KEY idx_order_status (status),
@@ -361,9 +364,97 @@ CREATE TABLE IF NOT EXISTS device_risk_alert (
   handler_name VARCHAR(64)  DEFAULT NULL,
   handled_at   DATETIME     DEFAULT NULL,
   handle_note  VARCHAR(255) DEFAULT NULL,
+  work_order_id BIGINT DEFAULT NULL,
+  work_order_no VARCHAR(32) DEFAULT NULL,
   triggered_at DATETIME     NOT NULL,
   created_at   DATETIME     DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY idx_risk_tenant_device (tenant_id, device_id),
   KEY idx_risk_tenant_status (tenant_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='设备潜在风险预测提醒';
+
+-- ---------- P0：遥测时序 / 维保记录 / SLA / 值班 / 通知中心 ----------
+CREATE TABLE IF NOT EXISTS device_telemetry (
+  id           BIGINT       NOT NULL AUTO_INCREMENT,
+  tenant_id    BIGINT       NOT NULL DEFAULT 1,
+  device_id    BIGINT       NOT NULL,
+  metric_key   VARCHAR(40)  NOT NULL,
+  metric_name  VARCHAR(50)  NOT NULL,
+  metric_value DECIMAL(12,2) NOT NULL,
+  unit         VARCHAR(20)  DEFAULT NULL,
+  source       VARCHAR(20)  DEFAULT 'simulator',
+  collected_at DATETIME     NOT NULL,
+  created_at   DATETIME     DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_tel_device_time (tenant_id, device_id, collected_at),
+  KEY idx_tel_device_key_time (tenant_id, device_id, metric_key, collected_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='设备遥测时序数据';
+
+CREATE TABLE IF NOT EXISTS device_maintenance_record (
+  id                BIGINT       NOT NULL AUTO_INCREMENT,
+  tenant_id         BIGINT       NOT NULL DEFAULT 1,
+  record_no         VARCHAR(40)  NOT NULL,
+  device_id         BIGINT       NOT NULL,
+  maintenance_type  VARCHAR(20)  NOT NULL DEFAULT '保养' COMMENT '保养/点检/维修/换件',
+  title             VARCHAR(120) NOT NULL,
+  content           TEXT         DEFAULT NULL,
+  technician_id     BIGINT       DEFAULT NULL,
+  technician_name   VARCHAR(64)  DEFAULT NULL,
+  cost              DECIMAL(10,2) DEFAULT 0,
+  downtime_hours    DECIMAL(8,2) DEFAULT 0,
+  maintenance_date  DATE         NOT NULL,
+  next_due_date     DATE         DEFAULT NULL,
+  linked_order_id   BIGINT       DEFAULT NULL,
+  created_at        DATETIME     DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_maint_tenant_device (tenant_id, device_id, maintenance_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='设备维保记录';
+
+CREATE TABLE IF NOT EXISTS sla_policy (
+  id              BIGINT       NOT NULL AUTO_INCREMENT,
+  tenant_id       BIGINT       NOT NULL DEFAULT 1,
+  urgency         VARCHAR(8)   NOT NULL COMMENT '高/中/低',
+  respond_minutes INT          NOT NULL COMMENT '响应时限（上报→接单，分钟）',
+  resolve_minutes INT          NOT NULL COMMENT '解决时限（上报→完成，分钟）',
+  enabled         TINYINT      NOT NULL DEFAULT 1,
+  description     VARCHAR(200) DEFAULT NULL,
+  updated_at      DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_sla_tenant_urgency (tenant_id, urgency)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工单SLA策略';
+
+CREATE TABLE IF NOT EXISTS on_call_schedule (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  tenant_id   BIGINT       NOT NULL DEFAULT 1,
+  shift_date  DATE         NOT NULL,
+  shift_type  VARCHAR(12)  NOT NULL DEFAULT '全天' COMMENT '白班/夜班/全天',
+  user_id     BIGINT       NOT NULL,
+  user_name   VARCHAR(64)  NOT NULL,
+  phone       VARCHAR(30)  DEFAULT NULL,
+  remark      VARCHAR(200) DEFAULT NULL,
+  created_at  DATETIME     DEFAULT CURRENT_TIMESTAMP,
+  updated_at  DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_oncall_tenant_date_shift (tenant_id, shift_date, shift_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='运维值班表';
+
+CREATE TABLE IF NOT EXISTS notification (
+  id         BIGINT       NOT NULL AUTO_INCREMENT,
+  tenant_id  BIGINT       NOT NULL DEFAULT 1,
+  user_id    BIGINT       NOT NULL,
+  user_name  VARCHAR(64)  DEFAULT NULL,
+  title      VARCHAR(160) NOT NULL,
+  content    VARCHAR(1000) DEFAULT NULL,
+  type       VARCHAR(20)  NOT NULL DEFAULT '系统' COMMENT 'SLA/风险/维保/工单/系统',
+  level      VARCHAR(12)  NOT NULL DEFAULT '提示' COMMENT '提示/警告/严重',
+  biz_type   VARCHAR(30)  DEFAULT NULL,
+  biz_id     BIGINT       DEFAULT NULL,
+  link       VARCHAR(200) DEFAULT NULL,
+  dedup_key  VARCHAR(180) NOT NULL,
+  status     VARCHAR(12)  NOT NULL DEFAULT '未读' COMMENT '未读/已读',
+  created_at DATETIME     DEFAULT CURRENT_TIMESTAMP,
+  read_at    DATETIME     DEFAULT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_notif_tenant_dedup (tenant_id, dedup_key),
+  KEY idx_notif_tenant_user (tenant_id, user_id, status, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='统一通知中心';

@@ -9,6 +9,7 @@ import com.cup.aiops.dto.WorkOrderActionRequests;
 import com.cup.aiops.dto.WorkOrderCreateRequest;
 import com.cup.aiops.entity.Device;
 import com.cup.aiops.entity.DeviceCategory;
+import com.cup.aiops.entity.DeviceMaintenanceRecord;
 import com.cup.aiops.entity.DeviceMetric;
 import com.cup.aiops.entity.SparePart;
 import com.cup.aiops.entity.SysUser;
@@ -16,6 +17,7 @@ import com.cup.aiops.entity.WorkOrder;
 import com.cup.aiops.entity.WorkOrderLog;
 import com.cup.aiops.entity.WorkOrderPart;
 import com.cup.aiops.mapper.DeviceCategoryMapper;
+import com.cup.aiops.mapper.DeviceMaintenanceRecordMapper;
 import com.cup.aiops.mapper.DeviceMapper;
 import com.cup.aiops.mapper.DeviceMetricMapper;
 import com.cup.aiops.mapper.SparePartMapper;
@@ -54,6 +56,8 @@ public class WorkOrderService {
     private final SparePartMapper sparePartMapper;
     private final SysUserMapper userMapper;
     private final DashboardService dashboardService;
+    private final SlaService slaService;
+    private final DeviceMaintenanceRecordMapper maintenanceRecordMapper;
     private final org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     public PageResult<WorkOrder> page(String status, Long deviceId, String keyword, Long assigneeId,
@@ -78,6 +82,7 @@ public class WorkOrderService {
         qw.orderByDesc(WorkOrder::getCreatedAt).orderByDesc(WorkOrder::getId);
         Page<WorkOrder> p = workOrderMapper.selectPage(new Page<>(page, size), qw);
         enrich(p.getRecords());
+        slaService.enrich(p.getRecords());
         return PageResult.of(p.getRecords(), p.getTotal(), page, size);
     }
 
@@ -91,6 +96,7 @@ public class WorkOrderService {
             }
         }
         enrich(List.of(order));
+        slaService.enrich(order);
         order.setLogs(logMapper.selectList(new LambdaQueryWrapper<WorkOrderLog>()
                 .eq(WorkOrderLog::getOrderId, id).orderByAsc(WorkOrderLog::getId)));
         order.setParts(partUsageMapper.selectList(new LambdaQueryWrapper<WorkOrderPart>()
@@ -209,6 +215,39 @@ public class WorkOrderService {
         order.setOrderNo(orderNo);
         workOrderMapper.insert(order);
         addLog(order.getId(), "CREATE", "上报故障：" + order.getTitle(), now);
+        dashboardService.evictCache();
+        return detail(order.getId());
+    }
+
+    /**
+     * 由风险提醒 / 预防性维护计划生成工单：允许设备处于正常/维修中，记录来源类型、来源单据与来源说明。
+     */
+    @Transactional
+    public WorkOrder createPreventive(WorkOrderCreateRequest req, String sourceType, Long sourceRefId,
+                                      String sourceLabel, String logDetail) {
+        Device device = deviceMapper.selectById(req.getDeviceId());
+        if (device == null) throw new BusinessException("设备不存在");
+        if ("停用".equals(device.getStatus()) || "报废".equals(device.getStatus())) {
+            throw new BusinessException("设备当前状态为「" + device.getStatus() + "」，不能生成检修工单");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        WorkOrder order = new WorkOrder();
+        order.setTitle(req.getTitle().trim());
+        order.setDescription(req.getDescription().trim());
+        order.setImageUrl(req.getImageUrl());
+        order.setDeviceId(req.getDeviceId());
+        order.setFaultType(StringUtils.hasText(req.getFaultType()) ? req.getFaultType() : "预防性维护");
+        order.setUrgency(normalizeUrgency(req.getUrgency()));
+        order.setStatus("待派单");
+        order.setReporterId(AuthContext.userId());
+        order.setCreatedAt(now);
+        order.setUpdatedAt(now);
+        order.setOrderNo(generateOrderNo());
+        order.setSourceType(sourceType);
+        order.setSourceRefId(sourceRefId);
+        order.setSourceLabel(sourceLabel);
+        workOrderMapper.insert(order);
+        addLog(order.getId(), "CREATE", StringUtils.hasText(logDetail) ? logDetail : "生成预防性维护工单：" + order.getTitle(), now);
         dashboardService.evictCache();
         return detail(order.getId());
     }
@@ -486,6 +525,28 @@ public class WorkOrderService {
             updateDeviceStatus(order.getDeviceId(), "正常");
         }
         addLog(id, "ARCHIVE", "验收通过，工单归档", now);
+        // 归档后自动沉淀一条设备维保记录，进入设备健康档案与全生命周期时间线
+        try {
+            DeviceMaintenanceRecord rec = new DeviceMaintenanceRecord();
+            rec.setRecordNo("MT" + now.format(DateTimeFormatter.ofPattern("yyyyMMdd")) + "-" + order.getId());
+            rec.setDeviceId(order.getDeviceId());
+            rec.setMaintenanceType("维修");
+            rec.setTitle(order.getTitle());
+            String content = StringUtils.hasText(order.getRepairResult()) ? order.getRepairResult()
+                    : ("工单 " + order.getOrderNo() + " 已完成维修并验收归档");
+            rec.setContent(content);
+            rec.setTechnicianId(order.getAssigneeId());
+            SysUser tech = order.getAssigneeId() == null ? null : userMapper.selectById(order.getAssigneeId());
+            rec.setTechnicianName(tech == null ? null : tech.getRealName());
+            rec.setCost(BigDecimal.ZERO);
+            rec.setDowntimeHours(order.getRepairHours() == null ? BigDecimal.ZERO : order.getRepairHours());
+            rec.setMaintenanceDate(now.toLocalDate());
+            rec.setLinkedOrderId(order.getId());
+            rec.setCreatedAt(now);
+            maintenanceRecordMapper.insert(rec);
+        } catch (Exception e) {
+            // 维保记录写入失败不影响工单归档主流程
+        }
         dashboardService.evictCache();
         return detail(id);
     }
