@@ -1,14 +1,41 @@
 const { get } = require('../../utils/request')
 const { roleText, STATUS_TAG } = require('../../utils/dict')
 
+function quickActionsByRole(role) {
+  if (role === 'ENGINEER') {
+    return [
+      { action: 'orders', name: '我的工单', desc: '待接单、维修中与待验收任务' },
+      { action: 'report', name: '故障上报', desc: '现场发现异常时快速上报' },
+      { action: 'devices', name: '设备台账', desc: '查看设备状态与位置信息' },
+      { action: 'ai', name: '故障诊断', desc: '结合知识库排查故障原因' }
+    ]
+  }
+  if (role === 'DISPATCHER' || role === 'ADMIN') {
+    return [
+      { action: 'orders', name: '工单调度', desc: '查看待派单与在办工单' },
+      { action: 'devices', name: '设备台账', desc: '查看全厂设备运行状态' },
+      { action: 'report', name: '代报故障', desc: '协助现场人员登记故障' },
+      { action: 'ai', name: '故障诊断', desc: '快速查询故障处理建议' }
+    ]
+  }
+  return [
+    { action: 'scan', name: '扫码报修', desc: '扫描设备二维码快速上报' },
+    { action: 'report', name: '故障上报', desc: '填写故障现象与现场照片' },
+    { action: 'orders', name: '我的工单', desc: '仅查看本人上报的工单' },
+    { action: 'devices', name: '设备台账', desc: '查看设备状态与运行信息' }
+  ]
+}
+
 Page({
   data: {
     user: null,
     roleName: '',
-    summary: { deviceTotal: '-', orderActive: '-', deviceRepairing: '-' },
+    stats: [],
+    quickActions: [],
     todoTitle: '待我处理',
     todoList: [],
-    loading: false
+    loading: false,
+    loaded: false
   },
 
   onShow() {
@@ -30,36 +57,47 @@ Page({
   async loadData(user) {
     this.setData({ loading: true })
     try {
-      const summary = await get('/dashboard/summary')
-      this.setData({
-        summary: {
-          deviceTotal: summary.deviceTotal,
-          orderActive: summary.orderActive,
-          deviceRepairing: summary.deviceRepairing
-        }
+      const ov = await get('/workbench/overview')
+      const role = ov.role || 'OPERATOR'
+      const groups = ov.todoGroups || []
+      const first = groups[0] || { title: '待我处理', items: [] }
+      const items = (first.items || []).map((item) => {
+        let tagClass = STATUS_TAG[item.status] || 'tag-gray'
+        if (!item.status && item.tagType === 'danger') tagClass = 'tag-red'
+        else if (!item.status && item.tagType === 'warning') tagClass = 'tag-orange'
+        else if (!item.status && item.tag) tagClass = 'tag-blue'
+        return Object.assign({}, item, {
+          tagClass,
+          tagText: item.status || item.tag || '待处理',
+          metaLine: [item.deviceName, item.orderNo || item.alertNo].filter(Boolean).join(' · '),
+          extraLine: [item.createdAt, item.assigneeName ? '负责人 ' + item.assigneeName : ''].filter(Boolean).join(' · ')
+        })
       })
-    } catch (e) { /* ignore */ }
-
-    const roles = user.roles || []
-    let query = { page: 1, size: 5 }
-    if (roles.indexOf('ENGINEER') >= 0) {
-      query.scope = 'assigned'
-      query.status = '待接单,维修中'
-      this.setData({ todoTitle: '指派给我的工单' })
-    } else if (roles.indexOf('ADMIN') >= 0 || roles.indexOf('DISPATCHER') >= 0) {
-      query.status = '待派单'
-      this.setData({ todoTitle: '待派单的工单' })
-    } else {
-      query.scope = 'reported'
-      query.status = '待派单,待接单,维修中,待验收'
-      this.setData({ todoTitle: '我上报的工单' })
+      this.setData({
+        roleName: ov.roleName || roleText(user.roles),
+        stats: (ov.stats || []).slice(0, 3),
+        quickActions: quickActionsByRole(role),
+        todoTitle: first.title,
+        todoList: items,
+        loaded: true
+      })
+    } catch (e) {
+      // 接口异常时仍保留角色化快捷入口，避免页面空白
+      this.setData({
+        quickActions: quickActionsByRole((user.roles || [])[0] || 'OPERATOR'),
+        loaded: true
+      })
     }
-    try {
-      const res = await get('/work-orders', query)
-      const list = (res.records || []).map((o) => Object.assign({}, o, { tagClass: STATUS_TAG[o.status] || 'tag-gray' }))
-      this.setData({ todoList: list })
-    } catch (e) { /* ignore */ }
     this.setData({ loading: false })
+  },
+
+  onQuickTap(e) {
+    const action = e.currentTarget.dataset.action
+    if (action === 'scan') this.scanReport()
+    else if (action === 'report') this.goReport()
+    else if (action === 'devices') this.goDevices()
+    else if (action === 'ai') this.goAi()
+    else this.goOrders()
   },
 
   goReport() {
@@ -79,6 +117,11 @@ Page({
   },
 
   goDetail(e) {
+    const path = e.currentTarget.dataset.path
+    if (path && path.indexOf('/alerts') >= 0) {
+      wx.showToast({ title: '预警请在电脑端预警中心处理', icon: 'none' })
+      return
+    }
     wx.navigateTo({ url: '/pages/order-detail/order-detail?id=' + e.currentTarget.dataset.id })
   },
 

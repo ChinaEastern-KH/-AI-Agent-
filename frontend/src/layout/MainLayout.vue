@@ -66,15 +66,16 @@ const aiOnline = ref(false)
 let timer = null
 
 const allMenus = [
-  { path: '/dashboard', title: '运维总览', icon: 'Odometer' },
+  { path: '/workbench', title: '我的工作台', icon: 'HomeFilled' },
+  { path: '/dashboard', title: '运营分析', icon: 'Odometer', roles: ['ADMIN', 'DISPATCHER'] },
   { path: '/command', title: '应急指挥大屏', icon: 'DataBoard', roles: ['ADMIN', 'DISPATCHER'] },
   { path: '/devices', title: '设备台账', icon: 'Monitor' },
   { path: '/work-orders', title: '工单管理', icon: 'Tickets' },
-  { path: '/alerts', title: '预警中心', icon: 'Bell' },
+  { path: '/alerts', title: '预警中心', icon: 'Bell', roles: ['ADMIN', 'DISPATCHER', 'ENGINEER'] },
   { path: '/stats', title: '绩效统计', icon: 'DataAnalysis', roles: ['ADMIN', 'DISPATCHER'] },
   { path: '/ai', title: 'AI 智能诊断', icon: 'ChatDotRound' },
-  { path: '/knowledge', title: '知识库管理', icon: 'Collection' },
-  { path: '/spare-parts', title: '备件管理', icon: 'Box' },
+  { path: '/knowledge', title: '知识库管理', icon: 'Collection', roles: ['ADMIN', 'DISPATCHER', 'ENGINEER'] },
+  { path: '/spare-parts', title: '备件管理', icon: 'Box', roles: ['ADMIN', 'DISPATCHER', 'ENGINEER'] },
   { path: '/users', title: '用户管理', icon: 'User', roles: ['ADMIN'] },
   { path: '/tenants', title: '租户管理', icon: 'OfficeBuilding', roles: ['ADMIN'], platformOnly: true }
 ]

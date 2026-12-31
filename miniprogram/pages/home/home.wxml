@@ -3,41 +3,38 @@
     <view class="greeting">您好，{{user.realName || ''}}</view>
     <view class="role-line">{{roleName}}<text wx:if="{{user.workerNo}}"> · 工号 {{user.workerNo}}</text></view>
     <view class="stats">
-      <view class="stat">
-        <view class="stat-num">{{summary.deviceTotal}}</view>
-        <view class="stat-label">设备总数</view>
-      </view>
-      <view class="stat-divider"></view>
-      <view class="stat">
-        <view class="stat-num">{{summary.deviceRepairing}}</view>
-        <view class="stat-label">维修中设备</view>
-      </view>
-      <view class="stat-divider"></view>
-      <view class="stat">
-        <view class="stat-num">{{summary.orderActive}}</view>
-        <view class="stat-label">在办工单</view>
-      </view>
+      <block wx:if="{{stats.length}}">
+        <block wx:for="{{stats}}" wx:key="key">
+          <view wx:if="{{index > 0}}" class="stat-divider"></view>
+          <view class="stat">
+            <view class="stat-num">{{item.value}}<text class="stat-unit">{{item.unit}}</text></view>
+            <view class="stat-label">{{item.label}}</view>
+          </view>
+        </block>
+      </block>
+      <block wx:else>
+        <view class="stat"><view class="stat-num">-</view><view class="stat-label">加载中</view></view>
+        <view class="stat-divider"></view>
+        <view class="stat"><view class="stat-num">-</view><view class="stat-label">加载中</view></view>
+        <view class="stat-divider"></view>
+        <view class="stat"><view class="stat-num">-</view><view class="stat-label">加载中</view></view>
+      </block>
     </view>
   </view>
 
   <view class="page-wrap">
     <view class="section-title">快捷操作</view>
     <view class="quick-grid">
-      <view class="quick-card" hover-class="quick-card-hover" bindtap="scanReport">
-        <view class="quick-name">扫码报修</view>
-        <view class="quick-desc">扫描设备二维码快速上报</view>
-      </view>
-      <view class="quick-card" hover-class="quick-card-hover" bindtap="goReport">
-        <view class="quick-name">故障上报</view>
-        <view class="quick-desc">填写故障现象与现场照片</view>
-      </view>
-      <view class="quick-card" hover-class="quick-card-hover" bindtap="goDevices">
-        <view class="quick-name">设备台账</view>
-        <view class="quick-desc">查看设备状态与运行信息</view>
-      </view>
-      <view class="quick-card" hover-class="quick-card-hover" bindtap="goOrders">
-        <view class="quick-name">工单管理</view>
-        <view class="quick-desc">跟踪维修进度与处理记录</view>
+      <view
+        wx:for="{{quickActions}}"
+        wx:key="action"
+        class="quick-card"
+        hover-class="quick-card-hover"
+        data-action="{{item.action}}"
+        bindtap="onQuickTap"
+      >
+        <view class="quick-name">{{item.name}}</view>
+        <view class="quick-desc">{{item.desc}}</view>
       </view>
     </view>
 
@@ -54,14 +51,21 @@
         <view class="card-title">{{todoTitle}}</view>
         <view class="link-muted" bindtap="goOrders">查看全部 ›</view>
       </view>
-      <view wx:if="{{todoList.length === 0}}" class="empty" style="padding: 40rpx 0;">暂无待处理工单</view>
-      <view wx:for="{{todoList}}" wx:key="id" class="order-item" data-id="{{item.id}}" bindtap="goDetail">
+      <view wx:if="{{todoList.length === 0}}" class="empty" style="padding: 40rpx 0;">当前没有需要处理的待办</view>
+      <view
+        wx:for="{{todoList}}"
+        wx:key="id"
+        class="order-item"
+        data-id="{{item.id}}"
+        data-path="{{item.path}}"
+        bindtap="goDetail"
+      >
         <view class="order-top">
           <view class="order-title">{{item.title}}</view>
-          <view class="tag {{item.tagClass}}">{{item.status}}</view>
+          <view class="tag {{item.tagClass}}">{{item.tagText}}</view>
         </view>
-        <view class="order-meta">{{item.deviceName}} · {{item.orderNo}}</view>
-        <view class="order-meta">{{item.createdAt}}<text wx:if="{{item.assigneeName}}"> · 负责人 {{item.assigneeName}}</text></view>
+        <view wx:if="{{item.metaLine}}" class="order-meta">{{item.metaLine}}</view>
+        <view wx:if="{{item.extraLine}}" class="order-meta">{{item.extraLine}}</view>
       </view>
     </view>
   </view>

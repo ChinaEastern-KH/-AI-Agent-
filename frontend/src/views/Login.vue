@@ -69,7 +69,7 @@ async function submit() {
   try {
     await store.login({ ...form })
     ElMessage.success('登录成功')
-    router.push('/dashboard')
+    router.push('/workbench')
   } finally {
     loading.value = false
   }

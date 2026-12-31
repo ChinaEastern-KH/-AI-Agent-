@@ -124,10 +124,12 @@
 
 <script setup>
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useUserStore, STATUS_LABELS, STATUS_TAG_TYPE, URGENCY_TAG_TYPE } from '../stores/user'
 import { getWorkOrders, createWorkOrder, getAllDevices, uploadFile, transcribeAudio } from '../api'
 
+const route = useRoute()
 const store = useUserStore()
 const STATUS_OPTIONS = ['待派单', '待接单', '维修中', '待验收', '已归档', '已取消']
 const FAULT_TYPES = ['机械故障', '电气故障', '液压故障', '润滑故障', '过热故障', '异响/振动', '泄漏', '控制系统故障', '其他']
@@ -283,7 +285,12 @@ onBeforeUnmount(() => {
   if (recStream) recStream.getTracks().forEach((t) => t.stop())
 })
 
-onMounted(load)
+onMounted(async () => {
+  if (route.query.status) query.status = String(route.query.status)
+  if (route.query.scope && store.isEngineer) query.scope = String(route.query.scope)
+  await load()
+  if (route.query.create === '1') openCreate()
+})
 </script>
 
 <style scoped>

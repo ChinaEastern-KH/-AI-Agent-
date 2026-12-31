@@ -29,10 +29,27 @@ public class WorkOrderController {
                                               @RequestParam(required = false) String scope,
                                               @RequestParam(defaultValue = "1") long page,
                                               @RequestParam(defaultValue = "10") long size) {
-        if ("assigned".equals(scope)) {
-            assigneeId = AuthContext.userId();
-        } else if ("reported".equals(scope)) {
-            reporterId = AuthContext.userId();
+        AuthContext.LoginUser cu = AuthContext.get();
+        if (cu != null) {
+            boolean broad = cu.hasAnyRole("ADMIN", "DISPATCHER");
+            if (!broad) {
+                if ("reported".equals(scope)) {
+                    assigneeId = null;
+                    reporterId = cu.userId();
+                } else if (cu.hasRole("ENGINEER")) {
+                    // 工程师默认只看指派给自己的工单；查看本人上报需显式 scope=reported
+                    reporterId = null;
+                    assigneeId = cu.userId();
+                } else {
+                    // 一线操作工只能查看本人上报的工单
+                    assigneeId = null;
+                    reporterId = cu.userId();
+                }
+            } else if ("assigned".equals(scope)) {
+                assigneeId = cu.userId();
+            } else if ("reported".equals(scope)) {
+                reporterId = cu.userId();
+            }
         }
         return Result.ok(workOrderService.page(status, deviceId, keyword, assigneeId, reporterId, urgency, page, size));
     }

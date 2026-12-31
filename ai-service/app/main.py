@@ -26,7 +26,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from .agents.generator import ReflectionGenerationAgent, _build_citations, _postprocess_llm_text
+from .agents.generator import ReflectionGenerationAgent
+from .agents.orchestrator import AgentOrchestrator
 from .agents.query_rewrite import QueryRewriteAgent
 from .agents.retriever import HybridRetrievalAgent
 from .asr import asr_status, transcribe_bytes
@@ -47,6 +48,7 @@ logger = logging.getLogger("aiops.main")
 query_rewrite_agent = QueryRewriteAgent()
 hybrid_retrieval_agent = HybridRetrievalAgent()
 generation_agent = ReflectionGenerationAgent()
+orchestrator = AgentOrchestrator(query_rewrite_agent, hybrid_retrieval_agent, generation_agent)
 
 
 def init_runtime():
@@ -239,26 +241,25 @@ def ask(req: AskRequest):
     start = time.perf_counter()
     top_k = req.top_k or settings.default_top_k
     question = req.question.strip()
-    rewrite = query_rewrite_agent.rewrite(question, req.device_id, use_llm=not req.force_extractive)
-    retrieval = hybrid_retrieval_agent.retrieve(rewrite, top_k)
-    if req.force_extractive:
-        generation = generation_agent.generate_extractive(question, retrieval)
-    else:
-        generation = generation_agent.generate(question, rewrite, retrieval)
+    result = orchestrator.run(question, req.device_id, top_k, force_extractive=req.force_extractive)
+    rewrite, retrieval = result.rewrite, result.retrieval
     duration_ms = int((time.perf_counter() - start) * 1000)
     return {
         "question": question,
-        "answer": generation.answer,
-        "citations": generation.citations,
+        "answer": result.answer,
+        "citations": result.citations,
         "rewritten_query": rewrite.rewritten_query,
         "route": retrieval.routes,
         "device": retrieval.device,
         "metrics": retrieval.metrics,
         "graph_facts": retrieval.graph_facts,
         "graph_docs": retrieval.graph_docs,
-        "mode": generation.mode,
+        "mode": result.mode,
+        "reflected": result.reflected,
         "duration_ms": duration_ms,
         "top_k": top_k,
+        "agent_trace": result.agent_trace,
+        "orchestration": result.orchestration,
     }
 
 
@@ -274,9 +275,8 @@ def ask_stream(req: AskRequest):
 
     def event_stream():
         try:
-            rewrite = query_rewrite_agent.rewrite(question, req.device_id, use_llm=not req.force_extractive)
-            retrieval = hybrid_retrieval_agent.retrieve(rewrite, top_k)
-            citations = _build_citations(retrieval.chunks)
+            ctx = orchestrator.prepare(question, req.device_id, top_k, force_extractive=req.force_extractive)
+            rewrite, retrieval, citations = ctx.rewrite, ctx.retrieval, ctx.citations
             llm = get_llm()
 
             base_meta = {
@@ -289,6 +289,8 @@ def ask_stream(req: AskRequest):
                 "graph_facts": retrieval.graph_facts,
                 "graph_docs": retrieval.graph_docs,
                 "top_k": top_k,
+                "agent_trace": orchestrator.trace_dicts(ctx),
+                "orchestration": orchestrator.meta(ctx),
             }
 
             use_extractive = req.force_extractive or not llm.available
@@ -299,16 +301,19 @@ def ask_stream(req: AskRequest):
             yield sse(meta_payload)
 
             if use_extractive:
-                gen = (generation_agent.generate_extractive(question, retrieval) if req.force_extractive
-                       else generation_agent.generate(question, rewrite, retrieval))
-                full_text = gen.answer
+                if req.force_extractive:
+                    result = orchestrator.finalize_extractive(
+                        ctx, mode="extractive（抽取式流式输出）", status="done", reason="force_extractive")
+                else:
+                    result = orchestrator.finalize_extractive(
+                        ctx, mode="extractive-fallback（未配置或不可用 LLM，分片流式）",
+                        status="fallback", reason="llm_unavailable")
+                full_text = result.answer
                 step = 12
                 for i in range(0, len(full_text), step):
                     chunk = full_text[i:i + step]
                     yield sse({"type": "delta", "delta": chunk})
                     time.sleep(0.018)
-                mode = gen.mode
-                reflected = False
             else:
                 user_input = generation_agent.build_llm_input(question, rewrite, retrieval)
                 parts: List[str] = []
@@ -317,29 +322,32 @@ def ask_stream(req: AskRequest):
                     yield sse({"type": "delta", "delta": tok})
                 raw = "".join(parts).strip()
                 if not raw:
-                    gen = generation_agent.generate(question, rewrite, retrieval)
-                    full_text = gen.answer
-                    mode = gen.mode
-                    reflected = False
+                    result = orchestrator.finalize_extractive(
+                        ctx, mode="extractive-fallback（LLM 流式为空，分片输出）",
+                        status="fallback", reason="stream_empty")
+                    full_text = result.answer
                     for i in range(0, len(full_text), 12):
                         yield sse({"type": "delta", "delta": full_text[i:i + 12]})
                         time.sleep(0.018)
                 else:
-                    revised, reflected = generation_agent.reflect_if_needed(question, rewrite, retrieval, raw, citations)
-                    full_text = _postprocess_llm_text(revised, citations)
+                    result = orchestrator.finalize_llm(ctx, raw, llm)
+                    full_text = result.answer
                     if full_text != raw:
                         yield sse({"type": "replace", "content": full_text})
-                    mode = llm.mode + ("+反思修正" if reflected else "")
 
             duration_ms = int((time.perf_counter() - start) * 1000)
-            yield sse({
+            done_payload = {
                 "type": "done",
                 "answer": full_text,
-                "mode": mode,
+                "mode": result.mode,
                 "duration_ms": duration_ms,
-                "reflected": reflected,
+                "reflected": result.reflected,
                 **base_meta,
-            })
+                "citations": result.citations,
+                "agent_trace": result.agent_trace,
+                "orchestration": result.orchestration,
+            }
+            yield sse(done_payload)
         except Exception as e:
             logger.exception("流式问答失败：%s", e)
             yield sse({"type": "error", "message": f"流式生成异常：{e}"})

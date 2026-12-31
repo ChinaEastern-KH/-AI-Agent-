@@ -58,6 +58,33 @@
                 <span v-if="m.meta.cached">命中缓存</span>
               </div>
               <div v-if="m.meta?.rewritten && m.role === 'assistant'" class="rewritten">查询重写：{{ m.meta.rewritten }}</div>
+              <div v-if="m.role === 'assistant' && m.meta?.trace?.length" class="agent-trace">
+                <div class="trace-head">
+                  <span class="trace-title">Agent 协作链路</span>
+                  <span class="trace-mode">{{ m.meta.orchestration?.summary || '任务规划 → 查询重写 → 路由 → 混合检索 → 生成 → 反思 → 审计' }}</span>
+                  <span class="trace-badges">
+                    <span v-if="m.meta.orchestration?.reflection_triggered" class="trace-badge retry">触发反思回炉</span>
+                    <span v-if="m.meta.orchestration?.fallback" class="trace-badge fallback">抽取式降级</span>
+                    <span v-if="m.meta.orchestration?.needs_human_review" class="trace-badge warn">需人工复核</span>
+                  </span>
+                </div>
+                <div class="trace-steps">
+                  <div v-for="step in m.meta.trace" :key="step.seq" class="trace-step" :class="step.status">
+                    <div class="trace-seq">{{ step.seq }}</div>
+                    <div class="trace-body">
+                      <div class="trace-line">
+                        <b>{{ step.agent }}</b>
+                        <span class="trace-action">{{ ACTION_LABELS[step.action] || step.action }}</span>
+                        <span class="trace-status">{{ STEP_STATUS[step.status] || step.status }}</span>
+                        <span v-if="step.round > 1" class="trace-round">第 {{ step.round }} 轮</span>
+                        <span class="trace-ms">{{ step.duration_ms }} ms</span>
+                      </div>
+                      <div class="trace-summary">{{ step.summary }}</div>
+                      <div v-if="step.decision" class="trace-decision">决策依据：{{ step.decision }}</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
               <div class="msg-text">{{ m.content }}<span v-if="streamingActive && idx === messages.length - 1" class="type-cursor">▍</span></div>
               <div v-if="m.role === 'assistant' && m.meta?.graphFacts && m.meta.graphFacts.length" class="graph-facts">
                 <div class="graph-title">知识图谱关联（Neo4j）</div>
@@ -125,6 +152,15 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { askAi, askAiStream, getAiConversations, getAiMessages, deleteAiConversation, getAiStatus, getAllDevices } from '../api'
 
 const route = useRoute()
+const ACTION_LABELS = {
+  plan: '任务规划', rewrite: '查询重写', route: '路由决策', hybrid_retrieve: '混合检索',
+  llm_generate: '大模型生成', extractive_generate: '抽取式生成', validate: '反思校验',
+  reflect_revise: '回炉修正', audit: '输出审计'
+}
+const STEP_STATUS = {
+  done: '完成', retry: '触发回退', 'retry_done': '修正完成', kept: '保留原稿',
+  fallback: '降级兜底', skipped: '跳过', degraded: '检索降级', warning: '需复核'
+}
 const SUGGESTIONS = [
   '1号空压机排气温度高是什么原因？',
   '空压机异响并伴随漏油应该怎么排查？',
@@ -237,7 +273,9 @@ async function ask(preset) {
                   route: Array.isArray(ev.route) ? ev.route.join(' → ') : ev.route,
                   metrics: ev.metrics || [],
                   graphFacts: ev.graph_facts || [],
-                  graphDocs: ev.graph_docs || []
+                  graphDocs: ev.graph_docs || [],
+                  trace: ev.agent_trace || [],
+                  orchestration: ev.orchestration || null
                 })
               } else if (ev.type === 'delta') {
                 ensurePushed()
@@ -254,7 +292,9 @@ async function ask(preset) {
                 Object.assign(assistant.meta, {
                   durationMs: ev.duration_ms,
                   mode: ev.mode,
-                  reflected: ev.reflected
+                  reflected: ev.reflected,
+                  trace: ev.agent_trace || assistant.meta.trace || [],
+                  orchestration: ev.orchestration || assistant.meta.orchestration || null
                 })
               } else if (ev.type === 'saved') {
                 currentConvId.value = ev.conversationId || currentConvId.value
@@ -295,7 +335,9 @@ async function ask(preset) {
         cached: res.cached,
         metrics: res.metrics || [],
         graphFacts: res.graph_facts || [],
-        graphDocs: res.graph_docs || []
+        graphDocs: res.graph_docs || [],
+        trace: res.agent_trace || [],
+        orchestration: res.orchestration || null
       }
     })
     currentConvId.value = res.conversationId
@@ -355,6 +397,29 @@ onMounted(async () => {
 .msg-text { white-space: pre-wrap; line-height: 1.8; font-size: 13.5px; word-break: break-word; }
 .msg-meta { font-size: 11px; color: #94887c; margin-bottom: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
 .rewritten { font-size: 11.5px; color: #3a5a8c; background: #eef3fa; border-radius: 6px; padding: 4px 8px; margin-bottom: 8px; }
+.agent-trace { margin-bottom: 10px; border: 1px solid #d8e2f0; background: #f7faff; border-radius: 10px; padding: 9px 10px; }
+.trace-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.trace-title { font-size: 12px; font-weight: 700; color: #2c466e; }
+.trace-mode { font-size: 11px; color: #7387a3; flex: 1; min-width: 160px; }
+.trace-badges { display: flex; gap: 4px; flex-wrap: wrap; }
+.trace-badge { font-size: 10.5px; border-radius: 999px; padding: 1px 7px; }
+.trace-badge.retry { background: #fff4e5; color: #b0741f; }
+.trace-badge.fallback { background: #f0f0f0; color: #666; }
+.trace-badge.warn { background: #fdecea; color: #c0392b; }
+.trace-steps { display: flex; flex-direction: column; gap: 6px; }
+.trace-step { display: flex; gap: 8px; align-items: flex-start; padding: 5px 6px; border-radius: 7px; background: #fff; border-left: 3px solid #c7d6ea; }
+.trace-step.retry, .trace-step.warning { border-left-color: #e6a23c; background: #fffaf2; }
+.trace-step.fallback, .trace-step.kept { border-left-color: #999; }
+.trace-step.degraded { border-left-color: #d9534f; background: #fff7f5; }
+.trace-seq { width: 18px; height: 18px; border-radius: 50%; background: #3a5a8c; color: #fff; font-size: 10.5px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px; }
+.trace-body { min-width: 0; flex: 1; }
+.trace-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: #2b211b; }
+.trace-action { color: #3a5a8c; background: #eef3fa; border-radius: 4px; padding: 0 5px; font-size: 10.5px; }
+.trace-status { color: #6b5f54; font-size: 10.5px; }
+.trace-round { color: #8c1d25; font-size: 10.5px; font-weight: 700; }
+.trace-ms { margin-left: auto; color: #9a8f84; font-size: 10.5px; }
+.trace-summary { font-size: 11.5px; color: #4d4239; margin-top: 2px; line-height: 1.5; word-break: break-word; }
+.trace-decision { font-size: 11px; color: #7387a3; margin-top: 2px; line-height: 1.5; }
 .cites { margin-top: 10px; border-top: 1px dashed #e2d6c5; padding-top: 10px; }
 .cites-title { font-size: 12px; font-weight: 700; color: #5b141b; margin-bottom: 6px; }
 .cite { background: #faf7f2; border-radius: 8px; padding: 7px 10px; margin-bottom: 6px; }

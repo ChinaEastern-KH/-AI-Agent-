@@ -11,17 +11,18 @@ const routes = [
   {
     path: '/',
     component: () => import('../layout/MainLayout.vue'),
-    redirect: '/dashboard',
+    redirect: '/workbench',
     children: [
-      { path: 'dashboard', name: 'Dashboard', component: () => import('../views/Dashboard.vue'), meta: { title: '运维总览' } },
+      { path: 'workbench', name: 'Workbench', component: () => import('../views/Workbench.vue'), meta: { title: '我的工作台' } },
+      { path: 'dashboard', name: 'Dashboard', component: () => import('../views/Dashboard.vue'), meta: { title: '运营分析', roles: ['ADMIN', 'DISPATCHER'] } },
       { path: 'devices', name: 'Devices', component: () => import('../views/Devices.vue'), meta: { title: '设备台账' } },
       { path: 'work-orders', name: 'WorkOrders', component: () => import('../views/WorkOrders.vue'), meta: { title: '工单管理' } },
       { path: 'work-orders/:id', name: 'WorkOrderDetail', component: () => import('../views/WorkOrderDetail.vue'), meta: { title: '工单详情' } },
-      { path: 'alerts', name: 'Alerts', component: () => import('../views/Alerts.vue'), meta: { title: '预警中心' } },
+      { path: 'alerts', name: 'Alerts', component: () => import('../views/Alerts.vue'), meta: { title: '预警中心', roles: ['ADMIN', 'DISPATCHER', 'ENGINEER'] } },
       { path: 'stats', name: 'Stats', component: () => import('../views/Stats.vue'), meta: { title: '绩效统计', roles: ['ADMIN', 'DISPATCHER'] } },
       { path: 'ai', name: 'AiDiagnosis', component: () => import('../views/AiDiagnosis.vue'), meta: { title: 'AI 智能诊断' } },
-      { path: 'knowledge', name: 'Knowledge', component: () => import('../views/Knowledge.vue'), meta: { title: '知识库管理' } },
-      { path: 'spare-parts', name: 'SpareParts', component: () => import('../views/SpareParts.vue'), meta: { title: '备件管理' } },
+      { path: 'knowledge', name: 'Knowledge', component: () => import('../views/Knowledge.vue'), meta: { title: '知识库管理', roles: ['ADMIN', 'DISPATCHER', 'ENGINEER'] } },
+      { path: 'spare-parts', name: 'SpareParts', component: () => import('../views/SpareParts.vue'), meta: { title: '备件管理', roles: ['ADMIN', 'DISPATCHER', 'ENGINEER'] } },
       { path: 'users', name: 'Users', component: () => import('../views/Users.vue'), meta: { title: '用户管理', roles: ['ADMIN'] } },
       { path: 'tenants', name: 'Tenants', component: () => import('../views/Tenants.vue'), meta: { title: '租户管理', roles: ['ADMIN'], platformOnly: true } }
     ]
@@ -33,7 +34,7 @@ const routes = [
     component: () => import('../views/CommandCenter.vue'),
     meta: { title: '应急指挥大屏', roles: ['ADMIN', 'DISPATCHER'] }
   },
-  { path: '/:pathMatch(.*)*', redirect: '/dashboard' }
+  { path: '/:pathMatch(.*)*', redirect: '/workbench' }
 ]
 
 const router = createRouter({
@@ -54,12 +55,12 @@ router.beforeEach((to) => {
     const own = user?.roles || []
     if (!to.meta.roles.some((r) => own.includes(r))) {
       ElMessage.warning('当前角色无权访问该页面')
-      return { path: '/dashboard' }
+      return { path: '/workbench' }
     }
   }
   if (to.meta.platformOnly && user?.tenantCode !== 'default') {
     ElMessage.warning('仅平台租户管理员可访问该页面')
-    return { path: '/dashboard' }
+    return { path: '/workbench' }
   }
   return true
 })

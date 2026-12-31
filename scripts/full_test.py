@@ -160,6 +160,35 @@ err("B10 操作工新增用户被拒", call("POST", "/users", OPR, {"username": 
 ok("B11 操作工可读设备/工单/备件/知识库/看板", call("GET", "/dashboard/summary", OPR))
 for p in ["/devices?page=1&size=5", "/work-orders?page=1&size=5", "/spare-parts", "/knowledge/docs", "/ai/status"]:
     ok(f"B11 操作工可读 {p.split('?')[0]}", call("GET", p, OPR))
+wb_op = ok("B11a 操作工工作台返回「我的报修」角色指标与 4 个快捷入口",
+           call("GET", "/workbench/overview", OPR),
+           lambda d: d["role"] == "OPERATOR" and d["stats"][0]["key"] == "myReports" and len(d["quickActions"]) == 4
+           and d["todoGroups"][0]["title"] == "我的在办工单")
+ok("B11b 工程师工作台返回待我接单/正在维修/绩效指标",
+   call("GET", "/workbench/overview", ENG),
+   lambda d: d["role"] == "ENGINEER" and any(s["key"] == "waitAccept" for s in d["stats"])
+   and any(s["key"] == "avgRepairHours" for s in d["stats"]))
+ok("B11c 调度员工作台含待派单池与工程师负载",
+   call("GET", "/workbench/overview", DIS),
+   lambda d: d["role"] == "DISPATCHER" and any(g["key"] == "pendingAssign" for g in d["todoGroups"])
+   and d.get("watchType") == "load" and len(d.get("watchList") or []) >= 2)
+ok("B11d 管理员工作台返回全局统计与治理入口",
+   call("GET", "/workbench/overview", ADM),
+   lambda d: d["role"] == "ADMIN" and any(s["key"] == "deviceTotal" for s in d["stats"])
+   and any(s["key"] == "lowStock" for s in d["stats"]))
+ok("B11e 操作工工单列表自动限定为本人上报",
+   call("GET", "/work-orders?page=1&size=100", OPR),
+   lambda d: d["total"] > 0 and all(o.get("reporterId") == UID["operator"] for o in d["records"]))
+ok("B11f 工程师工单列表默认只返回指派给本人的工单",
+   call("GET", "/work-orders?page=1&size=100", ENG),
+   lambda d: d["total"] > 0 and all(o.get("assigneeId") == UID["engineer"] for o in d["records"]))
+_all_orders = ok("B11g 管理员可查看全量工单", call("GET", "/work-orders?page=1&size=100", ADM), lambda d: d["total"] > 0)
+_other = next((o for o in _all_orders["records"] if o.get("reporterId") != UID["operator"]), None)
+if _other:
+    err("B11h 操作工不能查看他人工单详情", call("GET", f"/work-orders/{_other['id']}", OPR), 403)
+else:
+    check("B11h 操作工不能查看他人工单详情", False, "未找到用于隔离校验的他人工单")
+ok("B11i 操作工看板/工单页权限保持不变", call("GET", "/dashboard/summary", OPR), lambda d: d.get("deviceTotal") is not None)
 ok("B12 调度员可获取工程师下拉", call("GET", "/users/engineers", DIS), lambda d: len(d) >= 2)
 err("B13 调度员不能新增用户", call("POST", "/users", DIS, {"username": "x", "realName": "x", "roles": ["OPERATOR"]}), 403)
 err("B14 工程师不能派单", call("POST", "/work-orders/1/assign", ENG, {"assigneeId": 3}), 403)

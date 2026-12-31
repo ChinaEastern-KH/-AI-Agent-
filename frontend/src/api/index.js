@@ -67,6 +67,7 @@ export const uploadFile = (file) => {
 
 // ---- 看板 ----
 export const getDashboard = () => request.get('/dashboard/summary')
+export const getWorkbenchOverview = () => request.get('/workbench/overview')
 
 // ---- 预警中心 ----
 export const getAlerts = (params) => request.get('/alerts', { params })

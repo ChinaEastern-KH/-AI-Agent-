@@ -83,6 +83,13 @@ public class WorkOrderService {
 
     public WorkOrder detail(Long id) {
         WorkOrder order = require(id);
+        AuthContext.LoginUser cu = AuthContext.get();
+        if (cu != null && !cu.hasAnyRole("ADMIN", "DISPATCHER")) {
+            boolean owner = cu.userId().equals(order.getReporterId()) || cu.userId().equals(order.getAssigneeId());
+            if (!owner) {
+                throw new BusinessException(403, "无权查看非本人上报或指派的工单");
+            }
+        }
         enrich(List.of(order));
         order.setLogs(logMapper.selectList(new LambdaQueryWrapper<WorkOrderLog>()
                 .eq(WorkOrderLog::getOrderId, id).orderByAsc(WorkOrderLog::getId)));
