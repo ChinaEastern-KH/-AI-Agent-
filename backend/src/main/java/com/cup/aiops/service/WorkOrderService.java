@@ -58,6 +58,7 @@ public class WorkOrderService {
     private final DashboardService dashboardService;
     private final SlaService slaService;
     private final DeviceMaintenanceRecordMapper maintenanceRecordMapper;
+    private final OpsCaseService opsCaseService;
     private final org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     public PageResult<WorkOrder> page(String status, Long deviceId, String keyword, Long assigneeId,
@@ -304,6 +305,7 @@ public class WorkOrderService {
         workOrderMapper.updateById(order);
         addLog(id, "RATE", "客户满意度评价：" + req.getScore() + " 星"
                 + (StringUtils.hasText(order.getSatisfactionComment()) ? "（" + order.getSatisfactionComment() + "）" : ""), now);
+        opsCaseService.syncSatisfaction(order);
         dashboardService.evictCache();
         return detail(id);
     }
@@ -546,6 +548,12 @@ public class WorkOrderService {
             maintenanceRecordMapper.insert(rec);
         } catch (Exception e) {
             // 维保记录写入失败不影响工单归档主流程
+        }
+        // 归档后自动生成结构化运维经验卡草稿（故障现象 / AI 诊断快照 / 维修过程 / 备件工时 / 可复用建议）
+        try {
+            opsCaseService.generateFromArchivedOrder(order);
+        } catch (Exception e) {
+            // 经验卡生成失败不影响归档主流程，可在经验案例页手动补建
         }
         dashboardService.evictCache();
         return detail(id);

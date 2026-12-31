@@ -104,6 +104,8 @@ const allMenus = [
   { path: '/stats', title: '绩效统计', icon: 'DataAnalysis', roles: ['ADMIN', 'DISPATCHER'] },
   { path: '/ai', title: 'AI 智能诊断', icon: 'ChatDotRound' },
   { path: '/knowledge', title: '知识库管理', icon: 'Collection', roles: ['ADMIN', 'DISPATCHER', 'ENGINEER'] },
+  { path: '/experience', title: '经验案例库', icon: 'Notebook', roles: ['ADMIN', 'DISPATCHER', 'ENGINEER'] },
+  { path: '/learning', title: '学习闭环', icon: 'Refresh', roles: ['ADMIN', 'DISPATCHER', 'ENGINEER'] },
   { path: '/spare-parts', title: '备件管理', icon: 'Box', roles: ['ADMIN', 'DISPATCHER', 'ENGINEER'] },
   { path: '/users', title: '用户管理', icon: 'User', roles: ['ADMIN'] },
   { path: '/tenants', title: '租户管理', icon: 'OfficeBuilding', roles: ['ADMIN'], platformOnly: true }

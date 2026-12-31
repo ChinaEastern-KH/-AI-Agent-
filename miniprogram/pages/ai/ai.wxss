@@ -242,3 +242,23 @@
 .trace-agent { font-size: 22rpx; font-weight: 600; color: #33485c; }
 .trace-summary { font-size: 22rpx; color: #5d6b79; line-height: 1.55; }
 .trace-note { margin-top: 6rpx; font-size: 21rpx; color: #9a6a1f; }
+.fb-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12rpx;
+  margin-top: 10rpx;
+  padding: 0 6rpx;
+  font-size: 22rpx;
+  color: #8a97a3;
+}
+.fb-label { color: #8a97a3; }
+.fb-btn {
+  padding: 4rpx 14rpx;
+  border-radius: 999rpx;
+  border: 2rpx solid #d8e0e7;
+  color: #3d566b;
+  background: #ffffff;
+}
+.fb-btn-on { border-color: #3f8a5c; color: #2f7a4c; background: #f1f8f3; }
+.fb-done { color: #7d9a7f; font-size: 21rpx; }

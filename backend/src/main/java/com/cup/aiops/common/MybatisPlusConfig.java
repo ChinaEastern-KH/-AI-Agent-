@@ -22,7 +22,7 @@ public class MybatisPlusConfig {
             "knowledge_doc", "knowledge_chunk", "ai_conversation", "ai_message",
             "alert_rule", "alert_record", "device_risk_alert", "work_order_collab", "knowledge_triple",
             "device_telemetry", "device_maintenance_record", "sla_policy", "on_call_schedule", "notification",
-            "risk_model_config", "risk_feedback"
+            "risk_model_config", "risk_feedback", "ops_case", "ai_feedback", "learning_sample", "model_iteration"
     );
 
     @Bean

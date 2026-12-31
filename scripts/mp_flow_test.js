@@ -206,11 +206,25 @@ async function readonlyFlow() {
   od.onShow()
   await waitUntil(() => od.data.detail)
   ok('R11 详情加载+日志标签翻译', !!od.data.detail && od.data.logs.every((l) => l.actionLabel))
+  ok('R11b 详情页已初始化运维经验卡字段（归档工单按角色只读加载）', Object.prototype.hasOwnProperty.call(od.data, 'opsCase')
+    && (od.data.opsCase === null || typeof od.data.opsCase === 'object'))
   // 辅助诊断页设备加载与推荐问题
   const ai = loadPage('pages/ai/ai.js')
   ai.onLoad()
   await waitUntil(() => ai.data.devices.length > 0)
   ok('R12 诊断页设备下拉加载', ai.data.devices.length === 20 && ai.data.deviceNames.length === 21)
+  ok('R12b 诊断页具备回答反馈入口与工单关联字段', typeof ai.markHelpful === 'function' && typeof ai.markImprove === 'function'
+    && Object.prototype.hasOwnProperty.call(ai.data, 'workOrderId'))
+  const aiWxml = fs.readFileSync(path.join(MP, 'pages/ai/ai.wxml'), 'utf8')
+  const odWxml = fs.readFileSync(path.join(MP, 'pages/order-detail/order-detail.wxml'), 'utf8')
+  ok('R12c 交付版页面包含反馈入口与运维经验卡展示且无测试字样', aiWxml.includes('回答有帮助吗？') && odWxml.includes('运维经验卡')
+    && !/测试|test|mock/i.test(aiWxml) && !/测试|test|mock/i.test(odWxml))
+  storage.set('ai_prefill', { deviceId: 1, orderId: 123, q: '工单关联诊断探针' })
+  const aiOrder = loadPage('pages/ai/ai.js')
+  aiOrder.onShow()
+  aiOrder.onLoad()
+  await waitUntil(() => aiOrder.data.devices.length > 0)
+  ok('R12d 从工单跳转诊断页携带 workOrderId', aiOrder.data.workOrderId === 123 && aiOrder.data.deviceIndex === 1)
   // 我的页
   const mine = loadPage('pages/mine/mine.js')
   mine.onShow()
@@ -357,7 +371,7 @@ function api(method, p, token, body) {
 }
 function cleanup(orderId, restockPartId) {
   const mysql = 'C:\\Program Files\\MySQL\\MySQL Server 8.0\\bin\\mysql.exe'
-  let sql = `DELETE FROM work_order_part WHERE order_id=${orderId}; DELETE FROM work_order_log WHERE order_id=${orderId}; DELETE FROM work_order WHERE id=${orderId};`
+  let sql = `DELETE FROM learning_sample WHERE source_type='ops_case' AND source_id IN (SELECT id FROM ops_case WHERE order_id=${orderId}); DELETE FROM ops_case WHERE order_id=${orderId}; DELETE FROM work_order_part WHERE order_id=${orderId}; DELETE FROM work_order_log WHERE order_id=${orderId}; DELETE FROM work_order WHERE id=${orderId};`
   if (restockPartId) sql += ` UPDATE spare_part SET stock=stock+1 WHERE id=${restockPartId};`
   execFileSync(mysql, ['-h', '127.0.0.1', '-P', '3307', '-u', 'root', 'ai_ops', '-e', sql], { stdio: 'pipe' })
 }

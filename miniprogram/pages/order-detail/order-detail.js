@@ -6,6 +6,7 @@ Page({
     id: null,
     order: null,
     detail: null,
+    opsCase: null,
     user: null,
     tagClass: 'tag-gray',
     logs: [],
@@ -53,8 +54,15 @@ Page({
       const isDispatcher = hasRole(user, 'DISPATCHER')
       const isAssignee = detail.assigneeId && user.id === detail.assigneeId
       const logs = (detail.logs || []).map((l) => Object.assign({}, l, { actionLabel: ACTION_LABELS[l.action] || l.action }))
+      let opsCase = null
+      if (detail.status === '已归档' && (isAdmin || isDispatcher || hasRole(user, 'ENGINEER'))) {
+        try {
+          opsCase = await get('/ops-cases/by-order/' + this.data.id)
+        } catch (e) { opsCase = null }
+      }
       this.setData({
         detail,
+        opsCase,
         tagClass: STATUS_TAG[detail.status] || 'tag-gray',
         logs,
         canAccept: detail.status === '待接单' && (isAdmin || isAssignee),
@@ -259,6 +267,7 @@ Page({
     const d = this.data.detail
     wx.setStorageSync('ai_prefill', {
       deviceId: d.deviceId,
+      orderId: this.data.id,
       q: `设备${d.deviceName}故障：${d.title}。现象：${d.description} 可能的原因和排查步骤是什么？`
     })
     wx.switchTab({ url: '/pages/ai/ai' })

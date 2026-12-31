@@ -112,6 +112,13 @@
                 {{ mt.metric_name || mt.metricName }} {{ mt.metric_value ?? mt.metricValue }}{{ mt.unit }}
               </el-tag>
             </div>
+            <div v-if="m.role === 'assistant' && m.id" class="fb-line">
+              <span class="muted">回答是否有帮助？</span>
+              <el-button link size="small" type="success" :disabled="m.feedback?.action === '采纳'" @click="quickFeedback(m)">有帮助</el-button>
+              <el-button link size="small" type="warning" @click="openFeedback(m, '纠正')">纠正回答</el-button>
+              <el-button link size="small" type="danger" :disabled="m.feedback?.action === '无用'" @click="openFeedback(m, '无用')">无帮助</el-button>
+              <span v-if="m.feedback" class="fb-state">已反馈：{{ m.feedback.action }}<template v-if="m.feedback.correctedAnswer">（已记录纠正内容）</template></span>
+            </div>
           </div>
         </div>
 
@@ -142,6 +149,33 @@
         </div>
       </div>
     </div>
+
+    <el-dialog v-model="fbVisible" :title="fbMode === '纠正' ? '纠正 AI 回答' : '反馈 AI 回答'" width="640px">
+      <div class="fb-dialog-q muted">问题：{{ fbQuestion || '—' }}</div>
+      <template v-if="fbMode === '纠正'">
+        <div class="fb-dialog-tip">请直接修改为正确的处理结论或步骤。反馈会进入学习样本池，经审核采纳后用于本地模型离线再训练。</div>
+        <el-input v-model="fbCorrected" type="textarea" :rows="7" placeholder="填写正确的处理结论或步骤" />
+        <el-input v-model="fbNote" style="margin-top:10px" maxlength="200" placeholder="备注（可选），例如补充适用设备型号或注意事项" />
+      </template>
+      <template v-else>
+        <div class="fb-dialog-tip">标记无帮助会记录为待改进反馈：若选择「知识库无依据」将进入拒答样本，其余原因进入待改进样本待人工完善。</div>
+        <el-form label-width="88px" size="small">
+          <el-form-item label="原因">
+            <el-select v-model="fbReasonCode" style="width:220px">
+              <el-option label="回答有误" value="回答有误" />
+              <el-option label="知识库无依据" value="知识库无依据" />
+              <el-option label="答非所问" value="答非所问" />
+              <el-option label="其他" value="其他" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="补充说明"><el-input v-model="fbNote" maxlength="200" placeholder="可选" /></el-form-item>
+        </el-form>
+      </template>
+      <template #footer>
+        <el-button @click="fbVisible = false">取消</el-button>
+        <el-button type="primary" :loading="fbSaving" @click="submitFeedbackDialog">提交反馈</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -149,7 +183,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { askAi, askAiStream, getAiConversations, getAiMessages, deleteAiConversation, getAiStatus, getAllDevices } from '../api'
+import { askAi, askAiStream, getAiConversations, getAiMessages, deleteAiConversation, getAiStatus, getAllDevices, submitAiFeedback } from '../api'
 
 const route = useRoute()
 const ACTION_LABELS = {
@@ -174,12 +208,22 @@ const currentConvId = ref(null)
 const messages = ref([])
 const question = ref('')
 const deviceId = ref(null)
+const workOrderId = ref(null)
 const devices = ref([])
 const asking = ref(false)
 const streamingActive = ref(false)
 const streamEnabled = ref(true)
 const chatBody = ref()
 const status = ref(null)
+
+const fbVisible = ref(false)
+const fbMode = ref('纠正')
+const fbMessage = ref(null)
+const fbQuestion = ref('')
+const fbCorrected = ref('')
+const fbReasonCode = ref('回答有误')
+const fbNote = ref('')
+const fbSaving = ref(false)
 
 const shortEmbedder = computed(() => {
   const e = status.value?.embedder || ''
@@ -217,8 +261,10 @@ async function openConv(id) {
     const list = await getAiMessages(id)
     messages.value = list.map((m) => ({
       role: m.role,
+      id: m.id,
       content: m.content,
       citations: m.citations,
+      feedback: m.feedback || null,
       meta: m.role === 'assistant' ? {
         rewritten: m.rewrittenQuery, route: m.route, durationMs: m.durationMs,
         trace: m.agentTrace || [], orchestration: m.orchestration || null
@@ -232,6 +278,55 @@ function newChat() {
   currentConvId.value = null
   messages.value = []
   question.value = ''
+  workOrderId.value = null
+}
+
+function findQuestion(m) {
+  const idx = messages.value.indexOf(m)
+  if (idx > 0) {
+    for (let i = idx - 1; i >= 0; i--) {
+      if (messages.value[i].role === 'user') return messages.value[i].content || ''
+    }
+  }
+  return ''
+}
+
+async function quickFeedback(m) {
+  if (!m.id) return
+  try {
+    const res = await submitAiFeedback(m.id, { action: '采纳' })
+    m.feedback = res.feedback || { action: '采纳' }
+    ElMessage.success('已记录反馈，可在「学习闭环」查看样本')
+  } catch (e) { /* interceptor tips */ }
+}
+
+function openFeedback(m, mode) {
+  fbMessage.value = m
+  fbMode.value = mode
+  fbQuestion.value = findQuestion(m)
+  fbNote.value = ''
+  fbCorrected.value = mode === '纠正' ? (m.content || '') : ''
+  fbReasonCode.value = '回答有误'
+  fbVisible.value = true
+}
+
+async function submitFeedbackDialog() {
+  const m = fbMessage.value
+  if (!m?.id) return
+  const payload = { action: fbMode.value, note: fbNote.value || '' }
+  if (fbMode.value === '纠正') {
+    if (!fbCorrected.value.trim()) { ElMessage.warning('请填写正确的处理结论或步骤'); return }
+    payload.correctedAnswer = fbCorrected.value.trim()
+  } else {
+    payload.reasonCode = fbReasonCode.value || '其他'
+  }
+  fbSaving.value = true
+  try {
+    const res = await submitAiFeedback(m.id, payload)
+    m.feedback = res.feedback || payload
+    fbVisible.value = false
+    ElMessage.success(fbMode.value === '纠正' ? '纠正内容已记录，并进入待训练样本池' : '反馈已记录，并进入待训练样本池')
+  } finally { fbSaving.value = false }
 }
 
 async function removeConv(id) {
@@ -255,8 +350,10 @@ async function ask(preset) {
     if (streamEnabled.value) {
       const assistant = {
         role: 'assistant',
+        id: null,
         content: '',
         citations: [],
+        feedback: null,
         meta: {}
       }
       let pushed = false
@@ -265,7 +362,7 @@ async function ask(preset) {
       }
       try {
         await askAiStream(
-          { question: q, deviceId: deviceId.value || null, conversationId: currentConvId.value },
+          { question: q, deviceId: deviceId.value || null, conversationId: currentConvId.value, workOrderId: workOrderId.value || null },
           {
             onEvent(ev) {
               if (ev.type === 'meta') {
@@ -300,6 +397,7 @@ async function ask(preset) {
                   orchestration: ev.orchestration || assistant.meta.orchestration || null
                 })
               } else if (ev.type === 'saved') {
+                assistant.id = ev.messageId || assistant.id
                 currentConvId.value = ev.conversationId || currentConvId.value
                 loadConversations()
               } else if (ev.type === 'error') {
@@ -326,11 +424,13 @@ async function ask(preset) {
         }
       }
     }
-    const res = await askAi({ question: q, deviceId: deviceId.value || null, conversationId: currentConvId.value })
+    const res = await askAi({ question: q, deviceId: deviceId.value || null, conversationId: currentConvId.value, workOrderId: workOrderId.value || null })
     messages.value.push({
       role: 'assistant',
+      id: res.messageId || null,
       content: res.answer || '（无回答）',
       citations: res.citations || [],
+      feedback: null,
       meta: {
         rewritten: res.rewritten_query,
         route: Array.isArray(res.route) ? res.route.join(' → ') : res.route,
@@ -364,6 +464,7 @@ onMounted(async () => {
   } catch (e) { /* ignore */ }
   await loadConversations()
   if (route.query.deviceId) deviceId.value = Number(route.query.deviceId)
+  if (route.query.orderId) workOrderId.value = Number(route.query.orderId)
   if (route.query.q) question.value = String(route.query.q)
 })
 </script>
@@ -430,6 +531,11 @@ onMounted(async () => {
 .cite-no { color: #a9792f; font-weight: 700; }
 .cite-body { font-size: 12px; color: #6b5f54; margin-top: 3px; line-height: 1.6; }
 .metrics-line { font-size: 12px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.fb-line { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 12px; padding: 2px 2px 0; }
+.fb-line .el-button { margin-left: 0; padding: 0 4px; }
+.fb-state { font-size: 11.5px; color: #7d9a7f; margin-left: 4px; }
+.fb-dialog-q { margin-bottom: 8px; line-height: 1.6; color: #5b4b3d; }
+.fb-dialog-tip { font-size: 12px; color: #8a7d70; line-height: 1.6; margin-bottom: 10px; }
 .graph-facts { margin-top: 10px; border-top: 1px dashed #e2d6c5; padding-top: 10px; }
 .graph-title { font-size: 12px; font-weight: 700; color: #3a5a8c; margin-bottom: 6px; }
 .graph-list { display: flex; flex-wrap: wrap; gap: 6px; }

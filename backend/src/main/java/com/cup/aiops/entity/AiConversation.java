@@ -14,6 +14,7 @@ public class AiConversation {
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long userId;
+    private Long orderId;
     private String title;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

@@ -223,6 +223,10 @@ def main():
     start_maint = cur.fetchone()[0]
     cur.execute("SELECT COALESCE(MAX(id),0) FROM risk_feedback")
     start_feedback = cur.fetchone()[0]
+    cur.execute("SELECT COALESCE(MAX(id),0) FROM ops_case")
+    start_ops_case = cur.fetchone()[0]
+    cur.execute("SELECT COALESCE(MAX(id),0) FROM learning_sample")
+    start_sample = cur.fetchone()[0]
     conn.close()
     handled_alert_no = None
     p0_converted_snapshot = None
@@ -1002,6 +1006,8 @@ def main():
     cur.execute("DELETE FROM device_maintenance_record WHERE linked_order_id > %s OR id > %s", (start_order, start_maint))
     cur.execute("DELETE FROM device_risk_alert WHERE id > %s", (start_risk_alert,))
     cur.execute("DELETE FROM risk_feedback WHERE id > %s", (start_feedback,))
+    cur.execute("DELETE FROM learning_sample WHERE id > %s", (start_sample,))
+    cur.execute("DELETE FROM ops_case WHERE id > %s", (start_ops_case,))
     cur.execute("DELETE FROM notification WHERE id > %s", (start_notif,))
     cur.execute("DELETE FROM device WHERE device_no = 'UI-DEV-01'")
     cur.execute("DELETE FROM spare_part WHERE part_no = 'UI-SP-01'")

@@ -117,6 +117,34 @@
       </div>
     </div>
 
+    <!-- 运维经验卡（归档自动生成，可补充根因后提交审核发布） -->
+    <div v-if="order.status === '已归档' && store.hasRole('ADMIN', 'DISPATCHER', 'ENGINEER')" class="panel" style="margin-top: 16px">
+      <div class="collab-head">
+        <h3 class="panel-title" style="margin: 0">
+          运维经验卡
+          <el-tag v-if="caseInfo" size="small" :type="caseInfo.status === '已发布' ? 'success' : caseInfo.status === '待审核' ? 'warning' : 'info'" effect="plain" style="margin-left: 8px">{{ caseInfo.status }}</el-tag>
+        </h3>
+        <div>
+          <el-button v-if="!caseInfo" size="small" type="primary" :loading="caseLoading" @click="generateCase">生成经验卡</el-button>
+          <el-button v-else size="small" type="primary" plain @click="$router.push({ path: '/experience', query: { caseId: caseInfo.id } })">
+            {{ (caseInfo.status === '待完善' || caseInfo.status === '已退回') ? '补充根因并提交' : '查看完整经验卡' }}
+          </el-button>
+        </div>
+      </div>
+      <template v-if="caseInfo">
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="案例编号">{{ caseInfo.caseNo }}</el-descriptions-item>
+          <el-descriptions-item label="知识库">{{ caseInfo.kbDocId ? '已发布 · 文档 #' + caseInfo.kbDocId : '审核发布后入知识库与图谱' }}</el-descriptions-item>
+          <el-descriptions-item label="实际根因" :span="2">{{ caseInfo.rootCause || '待工程师补充' }}</el-descriptions-item>
+          <el-descriptions-item label="可复用建议" :span="2">{{ caseInfo.reusableAdvice || '待补充' }}</el-descriptions-item>
+          <el-descriptions-item v-if="caseInfo.aiConclusion" label="AI 诊断快照" :span="2">
+            <div class="pre-wrap">{{ caseInfo.aiConclusion.slice(0, 260) }}{{ caseInfo.aiConclusion.length > 260 ? '…' : '' }}</div>
+          </el-descriptions-item>
+        </el-descriptions>
+      </template>
+      <div v-else class="muted" style="font-size:12.5px">归档后会自动生成结构化经验卡草稿；若历史工单尚未生成，可点击「生成经验卡」补建。</div>
+    </div>
+
     <!-- 跨部门协作调度 -->
     <div class="panel" style="margin-top: 16px">
       <div class="collab-head">
@@ -286,7 +314,13 @@
       </div>
       <template #footer>
         <el-button @click="aiVisible = false">关闭</el-button>
-        <el-button type="primary" @click="$router.push({ path: '/ai', query: { deviceId: order.deviceId, q: order.title } })">前往 AI 诊断页继续追问</el-button>
+        <template v-if="aiResult?.messageId">
+          <el-button link type="success" :disabled="aiFbDone === '采纳'" @click="feedbackAi('采纳')">有帮助</el-button>
+          <el-button link type="warning" :disabled="aiFbDone === '纠正'" @click="feedbackAi('纠正')">纠正回答</el-button>
+          <el-button link type="danger" :disabled="aiFbDone === '无用'" @click="feedbackAi('无用')">无帮助</el-button>
+        </template>
+        <span v-if="aiFbDone" class="muted" style="font-size:12px;margin:0 8px">已反馈：{{ aiFbDone }}</span>
+        <el-button type="primary" @click="$router.push({ path: '/ai', query: { deviceId: order.deviceId, orderId: order.id, q: order.title } })">前往 AI 诊断页继续追问</el-button>
       </template>
     </el-dialog>
   </div>
@@ -301,7 +335,8 @@ import { useUserStore, STATUS_LABELS, STATUS_TAG_TYPE, URGENCY_TAG_TYPE, ACTION_
 import {
   getWorkOrder, assignWorkOrder, acceptWorkOrder, completeWorkOrder, archiveWorkOrder, cancelWorkOrder,
   getEngineers, getSpareParts, askAi, rateWorkOrder, getDispatchRecommend, autoAssignWorkOrder,
-  getOrderCollabs, createCollab, updateCollabStatus, getCollabDepts
+  getOrderCollabs, createCollab, updateCollabStatus, getCollabDepts,
+  createOpsCaseFromOrder, getOpsCaseByOrder, submitAiFeedback
 } from '../api'
 
 const route = useRoute()
@@ -344,6 +379,9 @@ const cancelReason = ref('')
 const aiVisible = ref(false)
 const aiLoading = ref(false)
 const aiResult = ref(null)
+const aiFbDone = ref('')
+const caseInfo = ref(null)
+const caseLoading = ref(false)
 
 const collabs = ref([])
 const depts = ref([])
@@ -401,10 +439,42 @@ async function load() {
         list.forEach((p) => { partMap[p.id] = p })
       } catch (e) { /* ignore */ }
     }
+    await loadCaseInfo(data)
     loadCollabs()
   } finally {
     loading.value = false
   }
+}
+
+async function loadCaseInfo(data) {
+  caseInfo.value = null
+  if (!data || data.status !== '已归档' || !store.hasRole('ADMIN', 'DISPATCHER', 'ENGINEER')) return
+  try { caseInfo.value = await getOpsCaseByOrder(data.id) } catch (e) { caseInfo.value = null }
+}
+
+async function generateCase() {
+  caseLoading.value = true
+  try {
+    caseInfo.value = await createOpsCaseFromOrder(order.id)
+    ElMessage.success('已生成运维经验卡草稿，请补充实际根因与维修步骤后提交审核')
+  } finally { caseLoading.value = false }
+}
+
+async function feedbackAi(action) {
+  if (!aiResult.value?.messageId) return
+  let payload = { action }
+  if (action === '纠正') {
+    try {
+      const res = await ElMessageBox.prompt('请填写正确的处理结论或步骤（将同步进入待训练样本池）：', '纠正 AI 回答', { confirmButtonText: '提交纠正', cancelButtonText: '取消', inputValue: '' })
+      if (!res.value || !res.value.trim()) return ElMessage.warning('请填写纠正内容')
+      payload.correctedAnswer = res.value.trim()
+    } catch (e) { return }
+  } else if (action === '无用') {
+    payload.reasonCode = '回答有误'
+  }
+  await submitAiFeedback(aiResult.value.messageId, payload)
+  aiFbDone.value = action
+  ElMessage.success('反馈已记录，并进入学习样本池待审核')
 }
 
 async function openAssign() {
@@ -502,8 +572,8 @@ async function doArchive() {
   acting.value = true
   try {
     await archiveWorkOrder(order.id)
-    ElMessage.success('工单已归档')
     await load()
+    ElMessage.success(caseInfo.value ? '工单已归档，已自动生成运维经验卡草稿（待补充实际根因）' : '工单已归档')
   } finally { acting.value = false }
 }
 
@@ -524,11 +594,12 @@ async function doCancel() {
 
 async function aiAssist() {
   aiResult.value = null
+  aiFbDone.value = ''
   aiVisible.value = true
   aiLoading.value = true
   try {
     const question = `设备${order.deviceName || ''}故障：${order.title}。现象：${order.description || ''} 可能的原因和排查步骤是什么？`
-    aiResult.value = await askAi({ question, deviceId: order.deviceId })
+    aiResult.value = await askAi({ question, deviceId: order.deviceId, workOrderId: order.id })
   } catch (e) {
     aiVisible.value = false
   } finally {

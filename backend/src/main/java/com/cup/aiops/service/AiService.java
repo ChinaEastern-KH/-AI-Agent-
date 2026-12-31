@@ -6,8 +6,10 @@ import com.cup.aiops.common.BusinessException;
 import com.cup.aiops.common.TenantContext;
 import com.cup.aiops.dto.AiAskRequest;
 import com.cup.aiops.entity.AiConversation;
+import com.cup.aiops.entity.AiFeedback;
 import com.cup.aiops.entity.AiMessage;
 import com.cup.aiops.mapper.AiConversationMapper;
+import com.cup.aiops.mapper.AiFeedbackMapper;
 import com.cup.aiops.mapper.AiMessageMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -35,6 +37,7 @@ public class AiService {
     private final AiGateway aiGateway;
     private final AiConversationMapper conversationMapper;
     private final AiMessageMapper messageMapper;
+    private final AiFeedbackMapper feedbackMapper;
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
 
@@ -76,7 +79,7 @@ public class AiService {
             }
         }
 
-        Map<String, Object> saved = persistExchange(uid, isAdmin, question, req.getConversationId(), aiResp, cached);
+        Map<String, Object> saved = persistExchange(uid, isAdmin, question, req.getConversationId(), req.getWorkOrderId(), aiResp, cached);
         Map<String, Object> result = new LinkedHashMap<>(aiResp);
         result.put("citations", aiResp.getOrDefault("citations", new ArrayList<>()));
         result.put("conversationId", saved.get("conversationId"));
@@ -86,7 +89,7 @@ public class AiService {
     }
 
     private Map<String, Object> persistExchange(Long uid, boolean isAdmin, String question, Long conversationId,
-                                                Map<String, Object> aiResp, boolean cached) {
+                                                Long workOrderId, Map<String, Object> aiResp, boolean cached) {
         LocalDateTime now = LocalDateTime.now();
         AiConversation conv;
         if (conversationId != null) {
@@ -97,11 +100,15 @@ public class AiService {
             if (!conv.getUserId().equals(uid) && !isAdmin) {
                 throw new BusinessException(403, "无权在该会话中提问");
             }
+            if (workOrderId != null && conv.getOrderId() == null) {
+                conv.setOrderId(workOrderId);
+            }
             conv.setUpdatedAt(now);
             conversationMapper.updateById(conv);
         } else {
             conv = new AiConversation();
             conv.setUserId(uid);
+            conv.setOrderId(workOrderId);
             conv.setTitle(question.length() > 28 ? question.substring(0, 28) + "…" : question);
             conv.setCreatedAt(now);
             conv.setUpdatedAt(now);
@@ -204,7 +211,7 @@ public class AiService {
             done.put("cached", true);
             done.put("duration_ms", System.currentTimeMillis() - start);
             writeSse(out, done);
-            Map<String, Object> saved = persistExchange(uid, isAdmin, question, req.getConversationId(), cachedResp, true);
+            Map<String, Object> saved = persistExchange(uid, isAdmin, question, req.getConversationId(), req.getWorkOrderId(), cachedResp, true);
             saved.put("type", "saved");
             writeSse(out, saved);
             return;
@@ -288,7 +295,7 @@ public class AiService {
                 log.warn("写入 AI 缓存失败：{}", e.getMessage());
             }
         }
-        Map<String, Object> saved = persistExchange(uid, isAdmin, question, req.getConversationId(), aiResp, cachedFlag);
+        Map<String, Object> saved = persistExchange(uid, isAdmin, question, req.getConversationId(), req.getWorkOrderId(), aiResp, cachedFlag);
         saved.put("type", "saved");
         writeSse(out, saved);
     }
@@ -350,6 +357,22 @@ public class AiService {
             } catch (Exception e) {
                 item.put("orchestration", null);
             }
+            if ("assistant".equals(m.getRole())) {
+                AiFeedback fb = feedbackMapper.selectOne(new LambdaQueryWrapper<AiFeedback>()
+                        .eq(AiFeedback::getMessageId, m.getId()).eq(AiFeedback::getUserId, conv.getUserId()).last("LIMIT 1"));
+                if (fb == null) {
+                    item.put("feedback", null);
+                } else {
+                    Map<String, Object> fm = new LinkedHashMap<>();
+                    fm.put("id", fb.getId());
+                    fm.put("action", fb.getAction());
+                    fm.put("reasonCode", fb.getReasonCode());
+                    fm.put("correctedAnswer", fb.getCorrectedAnswer());
+                    fm.put("note", fb.getNote());
+                    fm.put("updatedAt", fb.getUpdatedAt());
+                    item.put("feedback", fm);
+                }
+            }
             item.put("createdAt", m.getCreatedAt());
             result.add(item);
         }
@@ -363,6 +386,7 @@ public class AiService {
         if (!conv.getUserId().equals(uid) && !AuthContext.get().hasRole("ADMIN")) {
             throw new BusinessException(403, "无权删除该会话");
         }
+        feedbackMapper.delete(new LambdaQueryWrapper<AiFeedback>().eq(AiFeedback::getConversationId, conversationId));
         messageMapper.delete(new LambdaQueryWrapper<AiMessage>().eq(AiMessage::getConversationId, conversationId));
         conversationMapper.deleteById(conversationId);
     }

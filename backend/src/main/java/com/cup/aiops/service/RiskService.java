@@ -91,6 +91,7 @@ public class RiskService {
     private final DataQualityService dataQualityService;
     private final RulService rulService;
     private final RiskFeedbackMapper riskFeedbackMapper;
+    private final LearningService learningService;
 
     @EventListener(ApplicationReadyEvent.class)
     public void evaluateOnStartup() {
@@ -441,6 +442,8 @@ public class RiskService {
         fb.setCreatorName(u == null ? "系统" : u.realName());
         fb.setCreatedAt(now);
         riskFeedbackMapper.insert(fb);
+        // 风险处置结果同步进入待训练样本池（风险校准样本；容错，不影响主流程）
+        learningService.recordRiskFeedback(fb);
         return rec;
     }
 

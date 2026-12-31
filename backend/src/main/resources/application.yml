@@ -53,6 +53,9 @@ app:
     timeout-ms: ${AI_TIMEOUT_MS:300000}
     extract-timeout-ms: ${AI_EXTRACT_TIMEOUT_MS:900000}
   upload-dir: ${UPLOAD_DIR:./uploads}
+  learning:
+    # 反馈样本导出目录（默认落到 ai-service/llm_finetune/data/feedback_export，供本地再训练脚本合并）
+    export-dir: ${LEARNING_EXPORT_DIR:../ai-service/llm_finetune/data/feedback_export}
   backup:
     enabled: ${BACKUP_ENABLED:true}
     cron: ${BACKUP_CRON:0 30 2 * * ?}

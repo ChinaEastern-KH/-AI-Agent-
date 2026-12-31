@@ -22,11 +22,13 @@ function formatTrace(trace) {
 function formatAnswer(res) {
   return {
     role: 'assistant',
+    messageId: res.messageId || null,
     content: res.answer || '暂无回答',
     citations: (res.citations || []).map(mapCitation),
     steps: formatTrace(res.agent_trace),
     orchestration: res.orchestration || null,
-    showTrace: false
+    showTrace: false,
+    feedbackAction: ''
   }
 }
 
@@ -39,6 +41,7 @@ Page({
     deviceIndex: 0,
     asking: false,
     conversationId: null,
+    workOrderId: null,
     scrollTo: '',
     suggestions: [
       '空压机排气温度偏高有哪些原因？',
@@ -73,7 +76,8 @@ Page({
     const idx = this.data.devices.findIndex((d) => String(d.id) === String(p.deviceId))
     this.setData({
       question: p.q || '',
-      deviceIndex: idx >= 0 ? idx + 1 : 0
+      deviceIndex: idx >= 0 ? idx + 1 : 0,
+      workOrderId: p.orderId || null
     })
     this._pendingPrefill = null
   },
@@ -110,7 +114,58 @@ Page({
   },
 
   newChat() {
-    this.setData({ messages: [], conversationId: null })
+    this.setData({ messages: [], conversationId: null, workOrderId: null })
+  },
+
+  // 回答反馈（有帮助 / 纠正 / 需改进），反馈进入学习样本池待审核
+  async submitFeedbackByIndex(idx, payload, successMsg) {
+    const msg = this.data.messages[idx]
+    if (!msg || !msg.messageId) {
+      wx.showToast({ title: '反馈暂不可用，请稍后重试', icon: 'none' })
+      return
+    }
+    try {
+      await post(`/ai/messages/${msg.messageId}/feedback`, payload)
+      this.setData({ [`messages[${idx}].feedbackAction`]: payload.action })
+      wx.showToast({ title: successMsg || '反馈已记录', icon: 'none' })
+    } catch (e) { /* 请求层已提示网络异常 */ }
+  },
+
+  markHelpful(e) {
+    const idx = Number(e.currentTarget.dataset.idx)
+    this.submitFeedbackByIndex(idx, { action: '采纳' }, '已记录：有帮助')
+  },
+
+  markImprove(e) {
+    const idx = Number(e.currentTarget.dataset.idx)
+    wx.showActionSheet({
+      itemList: ['回答有误，我来纠正', '知识库没有依据', '答非所问', '其他问题'],
+      success: (res) => {
+        if (res.tapIndex === 0) {
+          wx.showModal({
+            title: '纠正回答',
+            editable: true,
+            placeholderText: '请填写正确的处理结论或步骤',
+            confirmText: '提交纠正',
+            success: (m) => {
+              if (!m.confirm) return
+              const text = (m.content || '').trim()
+              if (!text) {
+                wx.showToast({ title: '请填写纠正内容', icon: 'none' })
+                return
+              }
+              this.submitFeedbackByIndex(idx, { action: '纠正', correctedAnswer: text }, '纠正内容已记录')
+            }
+          })
+        } else if (res.tapIndex === 1) {
+          this.submitFeedbackByIndex(idx, { action: '无用', reasonCode: '知识库无依据' }, '已记录：知识库无依据')
+        } else if (res.tapIndex === 2) {
+          this.submitFeedbackByIndex(idx, { action: '无用', reasonCode: '答非所问' }, '已记录：答非所问')
+        } else {
+          this.submitFeedbackByIndex(idx, { action: '无用', reasonCode: '其他' }, '已记录反馈')
+        }
+      }
+    })
   },
 
   scrollBottom() {
@@ -121,14 +176,14 @@ Page({
   async send() {
     const text = (this.data.question || '').trim()
     if (!text || this.data.asking) return
-    const { devices, deviceIndex, messages, conversationId } = this.data
+    const { devices, deviceIndex, messages, conversationId, workOrderId } = this.data
     const deviceId = deviceIndex > 0 ? devices[deviceIndex - 1].id : null
 
     const next = messages.concat([{ role: 'user', content: text, citations: [] }])
     this.setData({ messages: next, question: '', asking: true })
     this.scrollBottom()
 
-    const payload = { question: text, deviceId, conversationId }
+    const payload = { question: text, deviceId, conversationId, workOrderId }
     const streamIdx = this.data.messages.length
     let streamedText = ''
     let doneRes = null
@@ -161,6 +216,7 @@ Page({
           doneRes = ev
           updateStreamMsg(formatAnswer(Object.assign({}, streamMeta, ev, { answer: ev.answer || streamedText })))
         } else if (ev.type === 'saved') {
+          if (ev.messageId) updateStreamMsg({ messageId: ev.messageId })
           if (ev.conversationId) this.setData({ conversationId: ev.conversationId })
         } else if (ev.type === 'error') {
           streamError = ev.message || '服务暂时不可用，请稍后重试'

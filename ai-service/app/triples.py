@@ -164,7 +164,8 @@ def extract_triples(tenant_id: Optional[int] = None, max_workers: int = 4, repla
                      it.get("solution") or None, it.get("evidence") or None, f"llm:{settings.llm_model}"))
 
     if replace:
-        execute("DELETE FROM knowledge_triple WHERE tenant_id = %s", (tid,))
+        # 保留运维经验案例发布时写入的人工审核三元组（method='工单复盘'），只重建 LLM 抽取的三元组
+        execute("DELETE FROM knowledge_triple WHERE tenant_id = %s AND COALESCE(method, '') <> '工单复盘'", (tid,))
     if rows:
         from .db import execute_many
         execute_many(

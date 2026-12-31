@@ -70,6 +70,23 @@
       </view>
     </view>
 
+    <view class="card" wx:if="{{opsCase}}">
+      <view class="row between">
+        <view class="card-title">运维经验卡</view>
+        <text class="case-status {{opsCase.status === '已发布' ? 'case-on' : ''}}">{{opsCase.status}}</text>
+      </view>
+      <view class="muted case-no">案例编号 {{opsCase.caseNo}}</view>
+      <block wx:if="{{opsCase.rootCause}}">
+        <view class="block-label">实际根因</view>
+        <view class="pre">{{opsCase.rootCause}}</view>
+      </block>
+      <block wx:if="{{opsCase.reusableAdvice}}">
+        <view class="block-label">可复用建议</view>
+        <view class="pre">{{opsCase.reusableAdvice}}</view>
+      </block>
+      <view class="muted case-tip">{{opsCase.status === '已发布' ? '已发布至知识库，后续故障诊断会自动引用该经验。' : '经验卡已随归档生成，完善并审核发布后可被知识库检索引用。'}}</view>
+    </view>
+
     <view style="height: 120rpx;"></view>
   </view>
 

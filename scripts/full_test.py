@@ -229,6 +229,11 @@ cur.execute("SELECT COALESCE(MAX(id),0) FROM device_risk_alert")
 START_RISK_ALERT_ID = cur.fetchone()[0]
 cur.execute("SELECT COALESCE(MAX(id),0) FROM risk_feedback")
 START_FEEDBACK_ID = cur.fetchone()[0]
+# 经验案例 / 反馈学习闭环：记录起始最大 ID，清理时只删除本轮新增
+cur.execute("SELECT COALESCE(MAX(id),0) FROM ops_case"); START_OPS_CASE_ID = cur.fetchone()[0]
+cur.execute("SELECT COALESCE(MAX(id),0) FROM ai_feedback"); START_AI_FEEDBACK_ID = cur.fetchone()[0]
+cur.execute("SELECT COALESCE(MAX(id),0) FROM learning_sample"); START_SAMPLE_ID = cur.fetchone()[0]
+cur.execute("SELECT COALESCE(MAX(id),0) FROM model_iteration"); START_ITER_ID = cur.fetchone()[0]
 # P1：备份测试前的风险模型配置（通常为空），测试结束后原样恢复
 _cur_cfg = conn.cursor(pymysql.cursors.DictCursor)
 _cur_cfg.execute("SELECT * FROM risk_model_config WHERE tenant_id=1 ORDER BY id")
@@ -1763,6 +1768,10 @@ cur.execute("DELETE FROM notification WHERE id > %s", (START_NOTIF_ID,))
 cur.execute("DELETE FROM device_risk_alert WHERE id > %s", (START_RISK_ALERT_ID,))
 cur.execute("DELETE FROM device_maintenance_record WHERE linked_order_id > %s", (START_MAX_ID,))
 # P1 清理：反馈样本、遥测/快照/提醒及模型配置恢复
+cur.execute("DELETE FROM learning_sample WHERE id > %s", (START_SAMPLE_ID,))
+cur.execute("DELETE FROM ai_feedback WHERE id > %s", (START_AI_FEEDBACK_ID,))
+cur.execute("DELETE FROM model_iteration WHERE id > %s", (START_ITER_ID,))
+cur.execute("DELETE FROM ops_case WHERE id > %s", (START_OPS_CASE_ID,))
 cur.execute("DELETE FROM risk_feedback WHERE id > %s", (START_FEEDBACK_ID,))
 cur.execute("DELETE FROM risk_feedback WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P1-%')")
 cur.execute("DELETE FROM device_risk_alert WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P1-%')")

@@ -128,7 +128,7 @@ import {
 } from '../api'
 
 const store = useUserStore()
-const SOURCE_TYPES = ['设备手册', '维修规程', '历史工单', '专家经验', '安全规范', '其他']
+const SOURCE_TYPES = ['设备手册', '维修规程', '历史工单', '专家经验', '安全规范', '工单复盘', '其他']
 
 const loading = ref(false)
 const docs = ref([])

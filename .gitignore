@@ -33,3 +33,4 @@ ai-service/finetune/data/
 ai-service/llm_finetune/saves/
 ai-service/llm_finetune/models/
 ai-service/llm_finetune/data_smoke/
+ai-service/llm_finetune/data/feedback_export/

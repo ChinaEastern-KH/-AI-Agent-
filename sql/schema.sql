@@ -203,11 +203,13 @@ CREATE TABLE knowledge_chunk (
 CREATE TABLE ai_conversation (
   id         BIGINT       NOT NULL AUTO_INCREMENT,
   user_id    BIGINT       NOT NULL,
+  order_id   BIGINT       DEFAULT NULL COMMENT '关联工单ID（工单AI诊断复盘归集用）',
   title      VARCHAR(120) NOT NULL DEFAULT '新对话',
   created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
-  KEY idx_conv_user (user_id)
+  KEY idx_conv_user (user_id),
+  KEY idx_conv_order (order_id)
 ) ENGINE=InnoDB COMMENT='AI 诊断会话';
 
 CREATE TABLE ai_message (
@@ -496,3 +498,121 @@ CREATE TABLE IF NOT EXISTS risk_feedback (
   KEY idx_feedback_tenant_device (tenant_id, device_id),
   KEY idx_feedback_tenant_alert (tenant_id, alert_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='风险提醒处置反馈（误报反馈闭环）';
+
+-- ==================== 2026-12-31：运维经验沉淀（P0）与反馈学习闭环（P1） ====================
+-- 经验卡由工单归档自动生成；工程师补充根因/步骤，管理员或调度员审核后发布到知识库与图谱，并可回流训练样本池
+CREATE TABLE IF NOT EXISTS ops_case (
+  id                  BIGINT       NOT NULL AUTO_INCREMENT,
+  tenant_id           BIGINT       NOT NULL DEFAULT 1,
+  case_no             VARCHAR(40)  NOT NULL,
+  order_id            BIGINT       DEFAULT NULL,
+  order_no            VARCHAR(40)  DEFAULT NULL,
+  title               VARCHAR(180) NOT NULL,
+  device_id           BIGINT       DEFAULT NULL,
+  device_name         VARCHAR(120) DEFAULT NULL,
+  device_no           VARCHAR(60)  DEFAULT NULL,
+  device_location     VARCHAR(120) DEFAULT NULL,
+  fault_type          VARCHAR(60)  DEFAULT NULL,
+  status              VARCHAR(20)  NOT NULL DEFAULT '待完善' COMMENT '待完善/待审核/已发布/已退回',
+  symptom             TEXT         DEFAULT NULL COMMENT '故障现象',
+  ai_conclusion       LONGTEXT     DEFAULT NULL COMMENT 'AI 诊断结论与依据（关联工单 AI 会话快照）',
+  root_cause          TEXT         DEFAULT NULL COMMENT '实际根因（工程师确认）',
+  repair_steps        TEXT         DEFAULT NULL COMMENT '排查与维修步骤',
+  parts_used          VARCHAR(800) DEFAULT NULL COMMENT '更换备件明细',
+  repair_hours        DECIMAL(6,2) DEFAULT NULL,
+  downtime_hours      DECIMAL(6,2) DEFAULT NULL,
+  satisfaction_score  TINYINT      DEFAULT NULL,
+  satisfaction_comment VARCHAR(255) DEFAULT NULL,
+  reusable_advice     TEXT         DEFAULT NULL COMMENT '可复用建议',
+  kb_doc_id           BIGINT       DEFAULT NULL COMMENT '发布后写入的知识文档ID',
+  published_at        DATETIME     DEFAULT NULL,
+  created_by          BIGINT       DEFAULT NULL,
+  creator_name        VARCHAR(64)  DEFAULT NULL,
+  reviewed_by         BIGINT       DEFAULT NULL,
+  reviewer_name       VARCHAR(64)  DEFAULT NULL,
+  reviewed_at         DATETIME     DEFAULT NULL,
+  review_note         VARCHAR(500) DEFAULT NULL,
+  created_at          DATETIME     DEFAULT CURRENT_TIMESTAMP,
+  updated_at          DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_ops_case_tenant_no (tenant_id, case_no),
+  UNIQUE KEY uk_ops_case_tenant_order (tenant_id, order_id),
+  KEY idx_ops_case_tenant_status (tenant_id, status),
+  KEY idx_ops_case_tenant_device (tenant_id, device_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='运维经验案例卡（工单复盘沉淀）';
+
+CREATE TABLE IF NOT EXISTS ai_feedback (
+  id               BIGINT       NOT NULL AUTO_INCREMENT,
+  tenant_id        BIGINT       NOT NULL DEFAULT 1,
+  message_id       BIGINT       NOT NULL COMMENT 'ai_message.id（assistant 消息）',
+  conversation_id  BIGINT       DEFAULT NULL,
+  user_id          BIGINT       NOT NULL,
+  user_name        VARCHAR(64)  DEFAULT NULL,
+  action           VARCHAR(16)  NOT NULL COMMENT '采纳/纠正/无用',
+  reason_code      VARCHAR(40)  DEFAULT NULL COMMENT '回答有误/知识库无依据/答非所问/其他',
+  corrected_answer LONGTEXT     DEFAULT NULL COMMENT '工程师纠正后的答案',
+  note             VARCHAR(500) DEFAULT NULL,
+  question         TEXT         DEFAULT NULL COMMENT '提问快照',
+  answer           LONGTEXT     DEFAULT NULL COMMENT '原回答快照',
+  created_at       DATETIME     DEFAULT CURRENT_TIMESTAMP,
+  updated_at       DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_ai_feedback_msg_user (tenant_id, message_id, user_id),
+  KEY idx_ai_feedback_tenant_created (tenant_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI 回答反馈（采纳/纠正/无用）';
+
+CREATE TABLE IF NOT EXISTS learning_sample (
+  id             BIGINT       NOT NULL AUTO_INCREMENT,
+  tenant_id      BIGINT       NOT NULL DEFAULT 1,
+  source_type    VARCHAR(30)  NOT NULL COMMENT 'ai_feedback/risk_feedback/ops_case',
+  source_id      BIGINT       NOT NULL,
+  sample_type    VARCHAR(20)  NOT NULL COMMENT 'sft/refusal/risk/negative',
+  question       TEXT         DEFAULT NULL,
+  answer         LONGTEXT     DEFAULT NULL,
+  label          VARCHAR(40)  DEFAULT NULL,
+  meta_json      TEXT         DEFAULT NULL,
+  status         VARCHAR(20)  NOT NULL DEFAULT '待审核' COMMENT '待审核/已采纳/已驳回',
+  review_note    VARCHAR(500) DEFAULT NULL,
+  reviewed_by    BIGINT       DEFAULT NULL,
+  reviewer_name  VARCHAR(64)  DEFAULT NULL,
+  reviewed_at    DATETIME     DEFAULT NULL,
+  exported_at    DATETIME     DEFAULT NULL,
+  export_batch   VARCHAR(64)  DEFAULT NULL,
+  created_at     DATETIME     DEFAULT CURRENT_TIMESTAMP,
+  updated_at     DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_sample_source (tenant_id, source_type, source_id, sample_type),
+  KEY idx_sample_tenant_type_status (tenant_id, sample_type, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='待训练样本池（反馈/经验 → SFT/拒答/风险校准）';
+
+CREATE TABLE IF NOT EXISTS model_iteration (
+  id               BIGINT       NOT NULL AUTO_INCREMENT,
+  tenant_id        BIGINT       NOT NULL DEFAULT 1,
+  version          VARCHAR(60)  NOT NULL,
+  name             VARCHAR(120) NOT NULL,
+  model_type       VARCHAR(20)  NOT NULL DEFAULT 'LLM' COMMENT 'LLM/Embedding/Risk',
+  base_model       VARCHAR(120) DEFAULT NULL,
+  model_path       VARCHAR(255) DEFAULT NULL,
+  sample_count     INT          NOT NULL DEFAULT 0,
+  metrics_json     TEXT         DEFAULT NULL COMMENT '评测指标 JSON',
+  notes            TEXT         DEFAULT NULL,
+  status           VARCHAR(20)  NOT NULL DEFAULT '草稿' COMMENT '草稿/评测中/待发布/已发布/已停用',
+  is_active        TINYINT      NOT NULL DEFAULT 0 COMMENT '1当前生效 0历史',
+  created_by       BIGINT       DEFAULT NULL,
+  creator_name     VARCHAR(64)  DEFAULT NULL,
+  reviewed_by      BIGINT       DEFAULT NULL,
+  reviewer_name    VARCHAR(64)  DEFAULT NULL,
+  reviewed_at      DATETIME     DEFAULT NULL,
+  review_note      VARCHAR(500) DEFAULT NULL,
+  publish_note     VARCHAR(500) DEFAULT NULL,
+  published_by     BIGINT       DEFAULT NULL,
+  publisher_name   VARCHAR(64)  DEFAULT NULL,
+  published_at     DATETIME     DEFAULT NULL,
+  activated_at     DATETIME     DEFAULT NULL,
+  deactivated_at   DATETIME     DEFAULT NULL,
+  created_at       DATETIME     DEFAULT CURRENT_TIMESTAMP,
+  updated_at       DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_iter_tenant_version (tenant_id, version),
+  KEY idx_iter_tenant_active (tenant_id, is_active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='模型迭代版本与发布/回滚台账';

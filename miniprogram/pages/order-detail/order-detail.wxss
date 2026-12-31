@@ -289,3 +289,13 @@
   font-size: 26rpx;
   font-weight: 600;
 }
+.case-status {
+  font-size: 22rpx;
+  padding: 4rpx 14rpx;
+  border-radius: 999rpx;
+  background: #eef3f7;
+  color: #4a6278;
+}
+.case-status.case-on { background: #edf7f0; color: #2f7a4c; }
+.case-no { margin: 6rpx 0 10rpx; font-size: 22rpx; }
+.case-tip { margin-top: 12rpx; font-size: 22rpx; line-height: 1.6; }

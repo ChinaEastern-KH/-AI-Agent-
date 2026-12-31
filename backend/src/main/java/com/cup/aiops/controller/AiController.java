@@ -3,9 +3,11 @@ package com.cup.aiops.controller;
 import com.cup.aiops.common.RequireRole;
 import com.cup.aiops.common.Result;
 import com.cup.aiops.dto.AiAskRequest;
+import com.cup.aiops.dto.AiFeedbackRequest;
 import com.cup.aiops.dto.GraphQueryRequest;
 import com.cup.aiops.entity.AiConversation;
 import com.cup.aiops.service.AiService;
+import com.cup.aiops.service.LearningService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -19,6 +21,14 @@ import java.util.Map;
 public class AiController {
 
     private final AiService aiService;
+    private final LearningService learningService;
+
+    /** 对 AI 回答反馈（采纳/纠正/无用），反馈同步进入待训练样本池 */
+    @PostMapping("/messages/{messageId}/feedback")
+    public Result<Map<String, Object>> feedback(@PathVariable Long messageId,
+                                                @Valid @RequestBody AiFeedbackRequest req) {
+        return Result.ok(learningService.submitAiFeedback(messageId, req));
+    }
 
     @PostMapping("/ask")
     public Result<Map<String, Object>> ask(@Valid @RequestBody AiAskRequest req) {

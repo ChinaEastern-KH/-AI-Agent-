@@ -55,6 +55,12 @@
             </view>
           </view>
         </view>
+        <view wx:if="{{item.role === 'assistant' && item.messageId}}" class="fb-row">
+          <text class="fb-label">回答有帮助吗？</text>
+          <text class="fb-btn {{item.feedbackAction === '采纳' ? 'fb-btn-on' : ''}}" data-idx="{{index}}" bindtap="markHelpful">有帮助</text>
+          <text class="fb-btn" data-idx="{{index}}" bindtap="markImprove">需改进</text>
+          <text wx:if="{{item.feedbackAction}}" class="fb-done">已反馈：{{item.feedbackAction === '采纳' ? '有帮助' : item.feedbackAction}}</text>
+        </view>
       </view>
     </view>
 
