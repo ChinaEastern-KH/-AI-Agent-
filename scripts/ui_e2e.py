@@ -221,6 +221,8 @@ def main():
     start_risk_alert = cur.fetchone()[0]
     cur.execute("SELECT COALESCE(MAX(id),0) FROM device_maintenance_record")
     start_maint = cur.fetchone()[0]
+    cur.execute("SELECT COALESCE(MAX(id),0) FROM risk_feedback")
+    start_feedback = cur.fetchone()[0]
     conn.close()
     handled_alert_no = None
     p0_converted_snapshot = None
@@ -763,6 +765,71 @@ def main():
         check("U65d 点击「立即扫描风险」弹出扫描结果且待处理提醒数幂等不变",
               "待处理风险提醒" in risk_before and re.search(r"\d+", risk_before).group(0) == re.search(r"\d+", risk_after).group(0)
               and risk_rows_first_table >= 2, f"{risk_before.replace(chr(10), ' ')} -> {risk_after.replace(chr(10), ' ')}")
+        # ===== P1：模型实验/数据质量/RUL/反馈闭环/权重配置 =====
+        p1_chips = risk_panel.locator(".p1-strip .p1-chip")
+        p1_chip_txt = " ".join(p1_chips.nth(i).inner_text() for i in range(p1_chips.count())).replace("\n", " ")
+        check("U65e 风险面板 P1 指标条展示数据质量均值/RUL排程/故障预测模型/误报反馈闭环",
+              p1_chips.count() == 4 and "数据质量均值" in p1_chip_txt and "RUL 预防性排程" in p1_chip_txt
+              and "故障预测模型" in p1_chip_txt and "fault-risk-logreg-v1" in p1_chip_txt
+              and "ROC-AUC" in p1_chip_txt and "误报反馈闭环" in p1_chip_txt,
+              f"chips={p1_chips.count()} txt={p1_chip_txt[:200]}")
+        p1_section = risk_panel.locator(".p1-section")
+        p1_feature_rows = p1_section.locator(".p1-feature-table .el-table__body-wrapper tbody tr.el-table__row").count() if p1_section.count() else 0
+        p1_sec_txt = p1_section.inner_text() if p1_section.count() else ""
+        check("U65f P1 故障预测实验与模型卡展示 4 项实验指标、规则基线对比与 12 维特征表",
+              p1_section.count() == 1 and "故障预测实验与模型卡" in p1_sec_txt
+              and p1_section.locator(".p1-metric-card").count() == 4 and p1_feature_rows == 12
+              and "规则基线对比" in p1_sec_txt and "ROC-AUC" in p1_sec_txt and "RUL 回归误差" in p1_sec_txt
+              and "LogisticRegression" in p1_sec_txt and "metricMaxRatio" in p1_sec_txt,
+              f"cards={p1_section.locator('.p1-metric-card').count() if p1_section.count() else 0} rows={p1_feature_rows}")
+        p1_cards = risk_panel.locator(".p1-grid .p1-subcard")
+        p1_grid_txt = " ".join(p1_cards.nth(i).inner_text() for i in range(p1_cards.count())).replace("\n", " ")
+        check("U65g 数据质量监测与 RUL 预防性排程两张卡片展示分布统计、问题设备与估算口径",
+              p1_cards.count() == 2 and "数据质量监测" in p1_grid_txt and "数据滞后" in p1_grid_txt and "无数据" in p1_grid_txt
+              and "RUL 剩余寿命与预防性维护" in p1_grid_txt and "紧急 ≤72h" in p1_grid_txt and "偏高 ≤7天" in p1_grid_txt
+              and "充足" in p1_grid_txt and "数据质量" in p1_grid_txt and len(p1_grid_txt) > 120,
+              f"cards={p1_cards.count()} txt={p1_grid_txt[:220]}")
+        p1_fb_txt = risk_panel.locator(".p1-feedback").inner_text().replace("\n", " ") if risk_panel.locator(".p1-feedback").count() else ""
+        check("U65h 误报反馈闭环卡片展示累计/误报率/建议与反馈记录区",
+              risk_panel.locator(".p1-feedback").count() == 1 and "误报反馈闭环" in p1_fb_txt
+              and "累计" in p1_fb_txt and "误报率" in p1_fb_txt
+              and ("暂无反馈记录" in p1_fb_txt or "非误报" in p1_fb_txt or "误报" in p1_fb_txt),
+              p1_fb_txt[:180])
+        p1_t1 = risk_panel.locator(".el-table").first
+        p1_t1_head = p1_t1.locator(".el-table__header-wrapper").inner_text()
+        p1_t1_row = p1_t1.locator(".el-table__body-wrapper tbody tr.el-table__row").first.inner_text() if risk_rows_first_table else ""
+        check("U65i 风险评分表新增数据质量标签、ML 24h 概率列与 RUL 剩余小时列",
+              "ML 24h" in p1_t1_head and "RUL" in p1_t1_head and "预测窗口" in p1_t1_head
+              and "%" in p1_t1_row and " h" in p1_t1_row
+              and any(k in p1_t1_row for k in ("良好", "一般", "较差", "差", "无数据")),
+              f"row={p1_t1_row.replace(chr(10), ' ')[:180]}")
+        # 因子明细弹窗增强：ML/RUL/数据质量
+        risk_panel.locator("button", has_text="因子明细").first.click()
+        p1_dlg = page.locator(".el-dialog:visible").last
+        p1_dlg.wait_for(state="visible", timeout=5000)
+        p1_dlg_txt = p1_dlg.inner_text()
+        p1_factor_rows2 = p1_dlg.locator(".el-table__body-wrapper tbody tr.el-table__row").count()
+        check("U65j 风险因子明细弹窗展示 ML 故障预测/RUL/数据质量卡片及 6 项因子",
+              p1_factor_rows2 == 6 and "ML 故障预测" in p1_dlg_txt and "未来 24h 故障概率" in p1_dlg_txt
+              and "RUL 剩余可用" in p1_dlg_txt and "置信度" in p1_dlg_txt and "数据质量：" in p1_dlg_txt,
+              f"rows={p1_factor_rows2} txt={p1_dlg_txt.replace(chr(10), ' ')[:200]}")
+        p1_dlg.locator("button", has_text="关闭").click()
+        wait_no_visible(page, ".el-dialog")
+        # 权重配置弹窗（仅打开查看结构并取消，不修改配置）
+        risk_panel.locator("button", has_text="权重配置").click()
+        cfg_dlg = page.locator(".el-dialog:visible").last
+        cfg_dlg.wait_for(state="visible", timeout=5000)
+        cfg_txt = cfg_dlg.inner_text()
+        cfg_labels = ["指标逼近阈值", "劣化趋势", "维保倒计时", "近30天故障频次", "累计运行时长", "当前异常状态",
+                      "紧急阈值", "高风险阈值", "中风险阈值", "修改备注"]
+        check("U65k 管理员可见权重配置弹窗：六因子权重、三级阈值、备注与恢复默认/保存按钮",
+              "风险评分模型权重与阈值配置" in cfg_txt and all(x in cfg_txt for x in cfg_labels)
+              and cfg_dlg.locator(".el-input-number").count() >= 9
+              and cfg_dlg.locator("button", has_text="恢复默认").count() == 1
+              and cfg_dlg.locator("button", has_text="保存").count() == 1,
+              cfg_txt.replace("\n", " ")[:200])
+        cfg_dlg.locator("button", has_text="取消").click()
+        wait_no_visible(page, ".el-dialog")
         shot(page, "13c_risk_prediction")
         # 绩效统计
         click_menu(page, "绩效统计")
@@ -817,6 +884,14 @@ def main():
               and page.locator(".el-drawer:visible .trend-card .spark polyline").count() >= 1
               and page.locator(".el-drawer:visible .tl-item").count() >= 2,
               drawer_p0.replace("\n", " ")[:180])
+        p1_hcards = page.locator(".el-drawer:visible .health-p1-card")
+        p1_hcard_txt = " ".join(p1_hcards.nth(i).inner_text() for i in range(p1_hcards.count())).replace("\n", " ")
+        check("U70b 设备健康档案新增 RUL 剩余寿命/ML 故障概率/数据质量监测三张 P1 卡片",
+              p1_hcards.count() == 3 and "剩余使用寿命 RUL" in p1_hcard_txt and "ML 故障概率" in p1_hcard_txt
+              and "数据质量监测" in p1_hcard_txt and "剩余" in p1_hcard_txt
+              and ("24h" in p1_hcard_txt and "72h" in p1_hcard_txt) and "最近上报" in p1_hcard_txt
+              and "置信度" in p1_hcard_txt and "主要贡献" in p1_hcard_txt,
+              f"cards={p1_hcards.count()} txt={p1_hcard_txt[:220]}")
         shot(page, "15_device_health")
         page.locator(".el-drawer:visible .el-drawer__close-btn").click()
         wait_no_visible(page, ".el-drawer")
@@ -926,6 +1001,7 @@ def main():
     cur.execute("DELETE FROM work_order WHERE id > %s", (start_order,))
     cur.execute("DELETE FROM device_maintenance_record WHERE linked_order_id > %s OR id > %s", (start_order, start_maint))
     cur.execute("DELETE FROM device_risk_alert WHERE id > %s", (start_risk_alert,))
+    cur.execute("DELETE FROM risk_feedback WHERE id > %s", (start_feedback,))
     cur.execute("DELETE FROM notification WHERE id > %s", (start_notif,))
     cur.execute("DELETE FROM device WHERE device_no = 'UI-DEV-01'")
     cur.execute("DELETE FROM spare_part WHERE part_no = 'UI-SP-01'")

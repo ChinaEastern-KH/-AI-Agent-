@@ -1,0 +1,211 @@
+{
+  "modelVersion": "fault-risk-logreg-v1",
+  "trainedAt": "2026-12-31 20:44:57",
+  "algorithm": "LogisticRegression(fault24h/fault72h) + Ridge(rul)",
+  "framework": "scikit-learn 1.10.0",
+  "dataset": {
+    "name": "physics-simulated telemetry episodes (半合成物理仿真样本)",
+    "description": "按遥测模拟器 normal/degrade/spike 规律生成本地可复现样本；当前种子库缺少连续遥测历史，标签为仿真故障时域，待真实遥测积累后可替换数据源重新训练。",
+    "samples": 1200,
+    "trainSamples": 960,
+    "testSamples": 240,
+    "seed": 42,
+    "featureCount": 12,
+    "positive24h": 413,
+    "positive72h": 769,
+    "label": "未来24h/72h内是否故障（二分类）；RUL=距离故障剩余小时（>72h 不故障样本右删失为720h）",
+    "split": "80/20 分层随机划分（按故障场景分层）"
+  },
+  "features": [
+    {
+      "key": "metricMaxRatio",
+      "label": "指标最大逼近度",
+      "description": "所有匹配阈值指标中，最新读数相对警告阈值的风险比最大值（>=1 表示已达阈值）",
+      "mean": 0.851839,
+      "scale": 0.168253
+    },
+    {
+      "key": "metricAvgRatio",
+      "label": "指标平均逼近度",
+      "description": "所有匹配阈值指标最新风险比的平均值",
+      "mean": 0.736816,
+      "scale": 0.152931
+    },
+    {
+      "key": "metricExceedRatio",
+      "label": "超阈值指标占比",
+      "description": "最新读数已达/超过警告阈值的指标占比",
+      "mean": 0.097915,
+      "scale": 0.247594
+    },
+    {
+      "key": "trendSlopeDaily",
+      "label": "劣化趋势斜率",
+      "description": "近 72h 遥测风险比最小二乘斜率折算到 24h，取各指标最大劣化值，截断 [-1,1]",
+      "mean": 0.467872,
+      "scale": 0.563578
+    },
+    {
+      "key": "volatility",
+      "label": "指标波动率",
+      "description": "近 72h 各指标风险比的标准差/均值，取平均，截断 [0,1]",
+      "mean": 0.174392,
+      "scale": 0.182567
+    },
+    {
+      "key": "thresholdMargin",
+      "label": "阈值安全余量",
+      "description": "1 - 最大风险比，越接近 0 越靠近阈值，负值表示已超阈值，截断 [-1,1]",
+      "mean": 0.148161,
+      "scale": 0.168253
+    },
+    {
+      "key": "maintenanceRemainingDays",
+      "label": "维保剩余天数",
+      "description": "距下次维保剩余天数，截断 [0,180]",
+      "mean": 52.9,
+      "scale": 51.348791
+    },
+    {
+      "key": "maintenanceOverdueDays",
+      "label": "维保逾期天数",
+      "description": "维保已逾期天数，截断 [0,180]",
+      "mean": 5.279167,
+      "scale": 11.204779
+    },
+    {
+      "key": "faultFreq30dNorm",
+      "label": "近30天故障频次",
+      "description": "近 30 天非预防性工单数 / 12，截断 [0,1]",
+      "mean": 0.256364,
+      "scale": 0.195933
+    },
+    {
+      "key": "runHoursRatio",
+      "label": "运行时长占比",
+      "description": "累计运行小时 / 20000，截断 [0,1.5]",
+      "mean": 0.50582,
+      "scale": 0.220558
+    },
+    {
+      "key": "abnormalScore",
+      "label": "当前异常状态",
+      "description": "维修中 0.6 + 未处理严重预警数 × 0.4，截断 [0,1]",
+      "mean": 0.295625,
+      "scale": 0.385872
+    },
+    {
+      "key": "sampleCoverage",
+      "label": "遥测样本覆盖度",
+      "description": "每个指标最近 72h 平均遥测点数 / 12，截断 [0,1]",
+      "mean": 0.555818,
+      "scale": 0.27148
+    }
+  ],
+  "models": {
+    "fault24h": {
+      "coefficients": [
+        0.368748,
+        0.203726,
+        0.284209,
+        0.504489,
+        -0.084091,
+        -0.368748,
+        0.222552,
+        1.19728,
+        1.246182,
+        0.986329,
+        1.505183,
+        0.127825
+      ],
+      "intercept": -1.649429,
+      "metrics": {
+        "accuracy": 0.9,
+        "precision": 0.8734,
+        "recall": 0.8313,
+        "f1": 0.8519,
+        "rocAuc": 0.9698,
+        "positiveRate": 0.3458,
+        "meanLeadHours": 12.31
+      }
+    },
+    "fault72h": {
+      "coefficients": [
+        0.909846,
+        -0.248143,
+        -0.507213,
+        0.067426,
+        -1.07365,
+        -0.909846,
+        -1.624307,
+        1.082461,
+        2.181163,
+        0.645107,
+        2.470234,
+        0.715453
+      ],
+      "intercept": 3.623001,
+      "metrics": {
+        "accuracy": 0.9375,
+        "precision": 0.9484,
+        "recall": 0.9545,
+        "f1": 0.9515,
+        "rocAuc": 0.9864,
+        "positiveRate": 0.6417,
+        "meanLeadHours": 27.82
+      }
+    },
+    "rul": {
+      "coefficients": [
+        -46.915745,
+        1.371087,
+        27.02459,
+        -10.406794,
+        51.677588,
+        46.915745,
+        108.006705,
+        19.078728,
+        -75.989051,
+        -32.063684,
+        -72.799071,
+        -44.082359
+      ],
+      "intercept": 277.336839,
+      "metrics": {
+        "mae": 131.24,
+        "rmse": 174.41
+      }
+    }
+  },
+  "ruleBaseline": {
+    "fault24h": {
+      "accuracy": 0.85,
+      "precision": 0.7901,
+      "recall": 0.7711,
+      "f1": 0.7805,
+      "rocAuc": 0.8314,
+      "positiveRate": 0.3458
+    },
+    "fault72h": {
+      "accuracy": 0.8875,
+      "precision": 0.932,
+      "recall": 0.8896,
+      "f1": 0.9103,
+      "rocAuc": 0.8867,
+      "positiveRate": 0.6417
+    },
+    "rul": {
+      "mae": 226.05,
+      "rmse": 375.17
+    },
+    "rule": "指标逼近>=? 六因子权重 35/10/15/20/10/10；24h 阈值 55 分，72h 阈值 35 分；RUL 基线=min(维保剩余天数×24,720)"
+  },
+  "comparison": {
+    "rocAucGain24h": 0.1384,
+    "f1Gain24h": 0.0714,
+    "rocAucGain72h": 0.0997,
+    "f1Gain72h": 0.0412,
+    "maeImproveRul": 94.81,
+    "rmseImproveRul": 200.76
+  }
+}

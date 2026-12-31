@@ -458,3 +458,39 @@ CREATE TABLE IF NOT EXISTS notification (
   UNIQUE KEY uk_notif_tenant_dedup (tenant_id, dedup_key),
   KEY idx_notif_tenant_user (tenant_id, user_id, status, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='统一通知中心';
+-- ==================== P1：风险权重配置 / 误报反馈闭环 ====================
+CREATE TABLE IF NOT EXISTS risk_model_config (
+  id              BIGINT       NOT NULL AUTO_INCREMENT,
+  tenant_id       BIGINT       NOT NULL DEFAULT 1,
+  version         INT          NOT NULL DEFAULT 1,
+  weights_json    VARCHAR(600) NOT NULL,
+  thresholds_json VARCHAR(200) NOT NULL,
+  remark          VARCHAR(255) DEFAULT NULL,
+  updated_by      BIGINT       DEFAULT NULL,
+  updater_name    VARCHAR(64)  DEFAULT NULL,
+  created_at      DATETIME     DEFAULT CURRENT_TIMESTAMP,
+  updated_at      DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_risk_cfg_tenant (tenant_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='设备风险评分模型权重与阈值配置';
+
+CREATE TABLE IF NOT EXISTS risk_feedback (
+  id             BIGINT       NOT NULL AUTO_INCREMENT,
+  tenant_id      BIGINT       NOT NULL DEFAULT 1,
+  alert_id       BIGINT       NOT NULL,
+  risk_no        VARCHAR(40)  DEFAULT NULL,
+  device_id      BIGINT       NOT NULL,
+  device_name    VARCHAR(100) DEFAULT NULL,
+  risk_level     VARCHAR(16)  DEFAULT NULL,
+  risk_score     DECIMAL(6,2) DEFAULT NULL,
+  action         VARCHAR(16)  NOT NULL COMMENT '处理/忽略',
+  false_positive TINYINT      NOT NULL DEFAULT 0 COMMENT '1误报 0非误报',
+  reason         VARCHAR(255) DEFAULT NULL,
+  created_by     BIGINT       DEFAULT NULL,
+  creator_name   VARCHAR(64)  DEFAULT NULL,
+  created_at     DATETIME     DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_feedback_tenant_created (tenant_id, created_at),
+  KEY idx_feedback_tenant_device (tenant_id, device_id),
+  KEY idx_feedback_tenant_alert (tenant_id, alert_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='风险提醒处置反馈（误报反馈闭环）';

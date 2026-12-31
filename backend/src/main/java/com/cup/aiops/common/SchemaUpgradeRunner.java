@@ -178,6 +178,34 @@ public class SchemaUpgradeRunner implements ApplicationRunner {
                     + "(1, '中', 60, 480, 1, '一般故障：1 小时内接单，8 小时内完成'), "
                     + "(1, '低', 240, 1440, 1, '低优先级：4 小时内接单，24 小时内完成')");
 
+            // ---------- 2026-12-31 P1：风险权重配置 / 误报反馈闭环 ----------
+            jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS risk_model_config ("
+                    + "id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,"
+                    + "tenant_id BIGINT NOT NULL DEFAULT 1,"
+                    + "version INT NOT NULL DEFAULT 1,"
+                    + "weights_json VARCHAR(600) NOT NULL,"
+                    + "thresholds_json VARCHAR(200) NOT NULL,"
+                    + "remark VARCHAR(255) DEFAULT NULL,"
+                    + "updated_by BIGINT DEFAULT NULL, updater_name VARCHAR(64) DEFAULT NULL,"
+                    + "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
+                    + "UNIQUE KEY uk_risk_cfg_tenant (tenant_id)"
+                    + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='设备风险评分模型权重与阈值配置'");
+            jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS risk_feedback ("
+                    + "id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,"
+                    + "tenant_id BIGINT NOT NULL DEFAULT 1,"
+                    + "alert_id BIGINT NOT NULL, risk_no VARCHAR(40) DEFAULT NULL,"
+                    + "device_id BIGINT NOT NULL, device_name VARCHAR(100) DEFAULT NULL,"
+                    + "risk_level VARCHAR(16) DEFAULT NULL, risk_score DECIMAL(6,2) DEFAULT NULL,"
+                    + "action VARCHAR(16) NOT NULL COMMENT '处理/忽略',"
+                    + "false_positive TINYINT NOT NULL DEFAULT 0 COMMENT '1误报 0非误报',"
+                    + "reason VARCHAR(255) DEFAULT NULL,"
+                    + "created_by BIGINT DEFAULT NULL, creator_name VARCHAR(64) DEFAULT NULL,"
+                    + "created_at DATETIME DEFAULT CURRENT_TIMESTAMP,"
+                    + "KEY idx_feedback_tenant_created (tenant_id, created_at),"
+                    + "KEY idx_feedback_tenant_device (tenant_id, device_id),"
+                    + "KEY idx_feedback_tenant_alert (tenant_id, alert_id)"
+                    + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='风险提醒处置反馈（误报反馈闭环）'");
+
             // ---------- 预警规则种子（按租户默认 1；新租户由 TenantService 复制） ----------
             jdbcTemplate.update("INSERT IGNORE INTO alert_rule (tenant_id, rule_code, rule_name, rule_type, metric_key, operator, warn_value, crit_value, unit, enabled, description) VALUES "
                     + "(1, 'RUN_HOURS_HIGH', '累计运行时长预警', 'run_hours', 'run_hours', '>=', 16000.00, 20000.00, 'h', 1, '设备累计运行时长 ≥ 16000h 警告（需重点保养），≥ 20000h 严重（建议大修）'), "

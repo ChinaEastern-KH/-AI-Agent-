@@ -227,6 +227,13 @@ cur.execute("SELECT COALESCE(MAX(id),0) FROM notification")
 START_NOTIF_ID = cur.fetchone()[0]
 cur.execute("SELECT COALESCE(MAX(id),0) FROM device_risk_alert")
 START_RISK_ALERT_ID = cur.fetchone()[0]
+cur.execute("SELECT COALESCE(MAX(id),0) FROM risk_feedback")
+START_FEEDBACK_ID = cur.fetchone()[0]
+# P1：备份测试前的风险模型配置（通常为空），测试结束后原样恢复
+_cur_cfg = conn.cursor(pymysql.cursors.DictCursor)
+_cur_cfg.execute("SELECT * FROM risk_model_config WHERE tenant_id=1 ORDER BY id")
+START_CFG_ROWS = _cur_cfg.fetchall()
+_cur_cfg.close()
 conn.close()
 
 
@@ -1418,12 +1425,357 @@ _p0_type_list = ok("R53 通知列表按类型筛选（风险通知）返回匹�
                    lambda d: all(x["type"] == "风险" for x in d))
 
 # =====================================================================
+print("\n========== S. P1 故障预测实验 / RUL / 反馈闭环 / 数据质量 / 可配置权重 ==========")
+import os as _p1_os
+from datetime import datetime as _p1_dt, timedelta as _p1_td
+
+_ROOT = _p1_os.path.dirname(_p1_os.path.dirname(_p1_os.path.abspath(__file__)))
+
+
+def _p1_restore_cfg():
+    cn = db(); cu = cn.cursor()
+    cu.execute("DELETE FROM risk_model_config WHERE tenant_id=1")
+    for r in START_CFG_ROWS:
+        cu.execute("INSERT INTO risk_model_config (id, tenant_id, version, weights_json, thresholds_json, remark, updated_by, updater_name, created_at, updated_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                   (r.get("id"), r.get("tenant_id"), r.get("version"), r.get("weights_json"), r.get("thresholds_json"),
+                    r.get("remark"), r.get("updated_by"), r.get("updater_name"), r.get("created_at"), r.get("updated_at")))
+    cn.close()
+
+
+def _p1_new_dev(no, name, run_hours=100):
+    r = call("POST", "/devices", ADM, {"deviceNo": no, "name": name, "categoryId": 1, "status": "正常", "runHours": run_hours})
+    return r[2]["id"] if r[0] == 200 and r[2] else None
+
+
+def _p1_find(items, dev_id):
+    return next((x for x in (items or []) if x.get("deviceId") == dev_id), None)
+
+
+# --- S1. 模型卡（离线实验结果与规则基线对比） ---
+_p1_mc = ok("S1 模型卡接口返回离线实验模型版本/数据集/12维特征", call("GET", "/risk/model-card", OPR),
+            lambda d: d["loaded"] is True and d["modelVersion"] == "fault-risk-logreg-v1"
+            and d["dataset"]["samples"] == 1200 and d["dataset"]["trainSamples"] == 960 and d["dataset"]["testSamples"] == 240
+            and d["dataset"]["seed"] == 42 and d["dataset"]["featureCount"] == 12 and len(d["features"]) == 12
+            and all(all(k in f for k in ("key", "label", "description", "mean", "scale")) for f in d["features"])
+            and d["runtime"]["loaded"] is True and d["runtime"]["featureCount"] == 12)
+_p1_m24 = _p1_mc["models"]["fault24h"]["metrics"] if _p1_mc else {}
+_p1_m72 = _p1_mc["models"]["fault72h"]["metrics"] if _p1_mc else {}
+_p1_mrul = _p1_mc["models"]["rul"]["metrics"] if _p1_mc else {}
+_p1_rb = _p1_mc.get("ruleBaseline", {}) if _p1_mc else {}
+_p1_cmp = _p1_mc.get("comparison", {}) if _p1_mc else {}
+check("S2 24h/72h 故障预测指标齐全且在合理范围（ROC-AUC>0.9、F1>0.7）",
+      all(all(k in _p1_m24 for k in ("accuracy", "precision", "recall", "f1", "rocAuc", "positiveRate", "meanLeadHours")) for _ in (_p1_m24, _p1_m72))
+      and all(0 <= _p1_m24[k] <= 1 for k in ("accuracy", "precision", "recall", "f1", "rocAuc"))
+      and all(0 <= _p1_m72[k] <= 1 for k in ("accuracy", "precision", "recall", "f1", "rocAuc"))
+      and _p1_m24["rocAuc"] > 0.9 and _p1_m72["rocAuc"] > 0.9 and _p1_m24["f1"] > 0.7 and _p1_m72["f1"] > 0.7
+      and _p1_m24["meanLeadHours"] > 0 and _p1_m72["meanLeadHours"] > _p1_m24["meanLeadHours"],
+      str((_p1_m24, _p1_m72)))
+check("S3 RUL 岭回归误差指标齐全且优于规则基线，提升幅度与差值一致",
+      all(k in _p1_mrul for k in ("mae", "rmse")) and _p1_mrul["mae"] > 0 and _p1_mrul["rmse"] > 0
+      and all(k in _p1_rb for k in ("fault24h", "fault72h", "rul", "rule"))
+      and _p1_rb["fault24h"]["rocAuc"] < _p1_m24["rocAuc"] and _p1_rb["fault72h"]["rocAuc"] < _p1_m72["rocAuc"]
+      and _p1_rb["rul"]["mae"] > _p1_mrul["mae"] and _p1_rb["rul"]["rmse"] > _p1_mrul["rmse"]
+      and abs(_p1_cmp["rocAucGain24h"] - (_p1_m24["rocAuc"] - _p1_rb["fault24h"]["rocAuc"])) < 0.001
+      and abs(_p1_cmp["rocAucGain72h"] - (_p1_m72["rocAuc"] - _p1_rb["fault72h"]["rocAuc"])) < 0.001
+      and _p1_cmp["maeImproveRul"] > 0 and _p1_cmp["rmseImproveRul"] > 0,
+      str((_p1_mrul, _p1_rb.get("rul"), _p1_cmp)))
+try:
+    with open(_p1_os.path.join(_ROOT, "docs", "experiments", "fault_model_metrics.json"), "r", encoding="utf-8") as _f:
+        _p1_art = json.load(_f)
+    check("S4 模型卡指标与仓库实验产物 docs/experiments/fault_model_metrics.json 一致",
+          _p1_art.get("modelVersion") == _p1_mc.get("modelVersion")
+          and _p1_art["models"]["fault24h"]["metrics"]["rocAuc"] == _p1_m24["rocAuc"]
+          and _p1_art["models"]["fault72h"]["metrics"]["f1"] == _p1_m72["f1"]
+          and _p1_art["models"]["rul"]["metrics"]["mae"] == _p1_mrul["mae"])
+except Exception as _e:
+    check("S4 模型卡指标与仓库实验产物 docs/experiments/fault_model_metrics.json 一致", False, str(_e))
+
+# --- S2. 模型权重/阈值配置（默认值、权限、校验、生效、恢复） ---
+_p1_cfg0 = ok("S5 模型配置接口返回六因子权重/阈值/默认值/中文标签", call("GET", "/risk/model-config", OPR),
+              lambda d: all(k in d for k in ("version", "persisted", "weights", "thresholds", "defaults", "weightLabels"))
+              and len(d["weights"]) == 6 and abs(sum(float(v) for v in d["weights"].values()) - 100) <= 0.2
+              and len(d["thresholds"]) == 3 and len(d["weightLabels"]) == 6
+              and all(k in d["defaults"]["weights"] for k in ("metricProximity", "trend", "maintenance", "faultFreq30d", "runHours", "currentAbnormal")))
+_p1_orig = _p1_cfg0 or {"version": 0, "persisted": False, "weights": {}, "thresholds": {}, "remark": None}
+_p1_valid_cfg = {
+    "weights": {"metricProximity": 100, "trend": 0, "maintenance": 0, "faultFreq30d": 0, "runHours": 0, "currentAbnormal": 0},
+    "thresholds": {"critical": 90, "high": 80, "medium": 60},
+    "remark": "P1自动化测试-单因子全权重配置"
+}
+err("S6 操作工无权修改风险模型权重", call("PUT", "/risk/model-config", OPR, _p1_valid_cfg), 403)
+err("S7 调度员无权修改风险模型权重", call("PUT", "/risk/model-config", DIS, _p1_valid_cfg), 403)
+err("S8 工程师无权修改风险模型权重", call("PUT", "/risk/model-config", ENG, _p1_valid_cfg), 403)
+err("S9 六因子权重合计不等于100被拒绝", call("PUT", "/risk/model-config", ADM, {
+    "weights": {"metricProximity": 30, "trend": 10, "maintenance": 15, "faultFreq30d": 20, "runHours": 10, "currentAbnormal": 10},
+    "thresholds": {"critical": 70, "high": 55, "medium": 35}}), 400)
+err("S10 存在负权重被拒绝", call("PUT", "/risk/model-config", ADM, {
+    "weights": {"metricProximity": -5, "trend": 15, "maintenance": 15, "faultFreq30d": 20, "runHours": 25, "currentAbnormal": 30},
+    "thresholds": {"critical": 70, "high": 55, "medium": 35}}), 400)
+err("S11 阈值顺序不满足 中<高<紧急 被拒绝", call("PUT", "/risk/model-config", ADM, {
+    "weights": {"metricProximity": 35, "trend": 10, "maintenance": 15, "faultFreq30d": 20, "runHours": 10, "currentAbnormal": 10},
+    "thresholds": {"critical": 60, "high": 65, "medium": 35}}), 400)
+err("S12 缺少权重项被拒绝", call("PUT", "/risk/model-config", ADM, {
+    "weights": {"metricProximity": 35, "trend": 10, "maintenance": 15, "faultFreq30d": 20, "runHours": 20},
+    "thresholds": {"critical": 70, "high": 55, "medium": 35}}), 400)
+_p1_cfg_after_bad = call("GET", "/risk/model-config", ADM)[2] or {}
+check("S13 非法配置请求不落库、不改变版本与生效权重",
+      _p1_cfg_after_bad.get("version") == _p1_orig.get("version")
+      and _p1_cfg_after_bad.get("persisted") == _p1_orig.get("persisted")
+      and _p1_cfg_after_bad.get("weights") == _p1_orig.get("weights"))
+
+# --- S3. 测试设备与遥测/快照数据准备 ---
+_p1_dev_none = _p1_new_dev("T-P1-NODATA", "P1无数据测试设备")
+_p1_dev_cfg = _p1_new_dev("T-P1-CFG", "P1配置生效测试设备", 1000)
+_p1_dev_r1 = _p1_new_dev("T-P1-RISK1", "P1风险反馈测试设备1", 19000)
+_p1_dev_r2 = _p1_new_dev("T-P1-RISK2", "P1风险反馈测试设备2", 19500)
+_p1_dev_good = _p1_new_dev("T-P1-GOOD", "P1数据质量良好设备", 100)
+_p1_dev_spike = _p1_new_dev("T-P1-SPIKE", "P1传感器突变测试设备", 100)
+_p1_dev_drift = _p1_new_dev("T-P1-DRIFT", "P1传感器漂移测试设备", 100)
+_p1_dev_stale = _p1_new_dev("T-P1-STALE", "P1数据滞后测试设备", 100)
+check("S14 创建 P1 测试设备成功（无数据/配置/风险/数据质量共8台）",
+      all(x for x in (_p1_dev_none, _p1_dev_cfg, _p1_dev_r1, _p1_dev_r2, _p1_dev_good, _p1_dev_spike, _p1_dev_drift, _p1_dev_stale)),
+      str((_p1_dev_none, _p1_dev_cfg, _p1_dev_good)))
+
+_p1_now = _p1_dt.now()
+_conn = db(); _cur = _conn.cursor()
+for _did, _days, _val in ((_p1_dev_cfg, 40, 8.0), (_p1_dev_r1, 40, 8.0), (_p1_dev_r2, 50, 8.3)):
+    _cur.execute("UPDATE device SET last_maintenance_date=DATE_SUB(CURDATE(), INTERVAL %s DAY), maintenance_cycle_days=30 WHERE id=%s", (_days, _did))
+    _cur.execute("INSERT INTO device_metric(tenant_id,device_id,metric_key,metric_name,metric_value,unit,collected_at) VALUES (1,%s,'vibration','振动烈度',%s,'mm/s',%s)", (_did, _val, _p1_now))
+# 良好设备：快照 + 近10h 每小时一条平稳遥测
+_cur.execute("INSERT INTO device_metric(tenant_id,device_id,metric_key,metric_name,metric_value,unit,collected_at) VALUES (1,%s,'vibration','振动烈度',2.0,'mm/s',%s)", (_p1_dev_good, _p1_now))
+for _i in range(10):
+    _cur.execute("INSERT INTO device_telemetry(tenant_id,device_id,metric_key,metric_name,metric_value,unit,source,collected_at) VALUES (1,%s,'vibration','振动烈度',2.0,'mm/s','simulator',%s)",
+                 (_p1_dev_good, _p1_now - _p1_td(hours=9 - _i)))
+# 突变设备：最后一点相对此前中位数偏移 >50%
+_cur.execute("INSERT INTO device_metric(tenant_id,device_id,metric_key,metric_name,metric_value,unit,collected_at) VALUES (1,%s,'vibration','振动烈度',2.0,'mm/s',%s)", (_p1_dev_spike, _p1_now))
+for _i, _v in enumerate([2.0, 2.0, 2.0, 4.5]):
+    _cur.execute("INSERT INTO device_telemetry(tenant_id,device_id,metric_key,metric_name,metric_value,unit,source,collected_at) VALUES (1,%s,'vibration','振动烈度',%s,'mm/s','simulator',%s)",
+                 (_p1_dev_spike, _v, _p1_now - _p1_td(hours=3 - _i)))
+# 漂移设备：7 点单调缓升，累计变化约 8.6%
+_cur.execute("INSERT INTO device_metric(tenant_id,device_id,metric_key,metric_name,metric_value,unit,collected_at) VALUES (1,%s,'vibration','振动烈度',1.09,'mm/s',%s)", (_p1_dev_drift, _p1_now))
+for _i, _v in enumerate([1.0, 1.015, 1.03, 1.045, 1.06, 1.075, 1.09]):
+    _cur.execute("INSERT INTO device_telemetry(tenant_id,device_id,metric_key,metric_name,metric_value,unit,source,collected_at) VALUES (1,%s,'vibration','振动烈度',%s,'mm/s','simulator',%s)",
+                 (_p1_dev_drift, _v, _p1_now - _p1_td(hours=6 - _i)))
+# 滞后设备：只有 100h 前快照，无遥测
+_cur.execute("INSERT INTO device_metric(tenant_id,device_id,metric_key,metric_name,metric_value,unit,collected_at) VALUES (1,%s,'vibration','振动烈度',1.0,'mm/s',%s)", (_p1_dev_stale, _p1_now - _p1_td(hours=100)))
+_conn.close()
+
+_p1_ov_b = ok("S15 风险总览 P1 结构：模型版本 v2/配置版本/ML 已加载/数据质量汇总字段", call("GET", "/risk/overview", ADM),
+              lambda d: d["model"]["version"] == "v2" and d["model"]["mlReady"] is True and bool(d["model"].get("mlModelVersion"))
+              and all(k in d["model"] for k in ("weights", "thresholds", "configVersion", "configPersisted"))
+              and all(k in d["summary"] for k in ("insufficientData", "staleDevices", "poorQualityDevices", "avgDataQuality"))
+              and d["summary"]["insufficientData"] >= 1)
+_p1_cfg_b = _p1_find(_p1_ov_b.get("devices") if _p1_ov_b else [], _p1_dev_cfg)
+check("S16 配置生效前 T-P1-CFG 风险分/等级已计算且带 ML/RUL/数据质量", _p1_cfg_b is not None
+      and _p1_cfg_b["riskScore"] > 0 and _p1_cfg_b["riskLevel"] in ("低风险", "中风险", "高风险", "紧急")
+      and _p1_cfg_b["mlPrediction"]["ready"] is True and 0 <= _p1_cfg_b["mlPrediction"]["probability24h"] <= 1
+      and isinstance(_p1_cfg_b["rul"]["remainingHours"], (int, float)) and _p1_cfg_b["dataQuality"]["qualityLevel"] in ("良好", "一般", "较差", "差", "无数据")
+      and _p1_cfg_b["confidence"] in ("高", "中", "低"),
+      str(_p1_cfg_b and (_p1_cfg_b.get("riskScore"), _p1_cfg_b.get("riskLevel"))))
+
+_p1_cfg1 = ok("S17 管理员保存合法权重与阈值配置成功并递增版本",
+              call("PUT", "/risk/model-config", ADM, _p1_valid_cfg),
+              lambda d: d["version"] == _p1_orig.get("version", 0) + 1 and d["persisted"] is True
+              and float(d["weights"]["metricProximity"]) == 100.0 and abs(sum(float(v) for v in d["weights"].values()) - 100) <= 0.01
+              and float(d["thresholds"]["critical"]) == 90 and float(d["thresholds"]["high"]) == 80 and float(d["thresholds"]["medium"]) == 60
+              and d["remark"] == _p1_valid_cfg["remark"] and bool(d.get("updatedAt")) and bool(d.get("updaterName")))
+_conn = db(); _cur = _conn.cursor(pymysql.cursors.DictCursor)
+_cur.execute("SELECT * FROM risk_model_config WHERE tenant_id=1 ORDER BY id DESC LIMIT 1")
+_p1_cfg_row = _cur.fetchone(); _conn.close()
+check("S18 权重阈值配置持久化到 risk_model_config（版本/JSON/备注一致）",
+      _p1_cfg_row is not None and _p1_cfg_row["version"] == _p1_orig.get("version", 0) + 1
+      and json.loads(_p1_cfg_row["weights_json"]).get("metricProximity") == 100.0
+      and json.loads(_p1_cfg_row["thresholds_json"]).get("critical") == 90.0
+      and _p1_cfg_row["remark"] == _p1_valid_cfg["remark"], str(_p1_cfg_row))
+_p1_ov_after = ok("S19 修改权重后风险总览立即生效（configVersion 递增、权重为100单因子）", call("GET", "/risk/overview", ADM),
+                  lambda d: d["model"]["configVersion"] == _p1_orig.get("version", 0) + 1 and d["model"]["configPersisted"] is True
+                  and float(d["model"]["weights"]["metricProximity"]) == 100.0)
+_p1_cfg_a = _p1_find(_p1_ov_after.get("devices") if _p1_ov_after else [], _p1_dev_cfg)
+check("S20 单因子100权重生效：T-P1-CFG 风险分显著上升并达到紧急等级（阈值90同步生效）",
+      _p1_cfg_b is not None and _p1_cfg_a is not None
+      and float(_p1_cfg_a["riskScore"]) > float(_p1_cfg_b["riskScore"]) + 20
+      and _p1_cfg_a["riskLevel"] == "紧急" and float(_p1_cfg_a["riskScore"]) >= 90,
+      str((_p1_cfg_b and _p1_cfg_b.get("riskScore"), _p1_cfg_a and _p1_cfg_a.get("riskScore"), _p1_cfg_a and _p1_cfg_a.get("riskLevel"))))
+_p1_restore_cfg()
+_p1_cfg_r = call("GET", "/risk/model-config", ADM)[2] or {}
+check("S21 恢复测试前配置后版本/权重/阈值/持久化标记回到原样",
+      _p1_cfg_r.get("version") == _p1_orig.get("version") and _p1_cfg_r.get("persisted") == _p1_orig.get("persisted")
+      and _p1_cfg_r.get("weights") == _p1_orig.get("weights") and _p1_cfg_r.get("thresholds") == _p1_orig.get("thresholds")
+      and _p1_cfg_r.get("remark") == _p1_orig.get("remark"), str((_p1_cfg_r, _p1_orig)))
+_p1_ov_restore = call("GET", "/risk/overview", ADM)[2] or {}
+_p1_cfg_rs = _p1_find(_p1_ov_restore.get("devices"), _p1_dev_cfg)
+check("S22 恢复配置后风险总览重新按原始权重计算（分数/等级/模型配置版本还原）",
+      _p1_cfg_rs is not None and _p1_cfg_b is not None
+      and abs(float(_p1_cfg_rs["riskScore"]) - float(_p1_cfg_b["riskScore"])) < 0.05
+      and _p1_cfg_rs["riskLevel"] == _p1_cfg_b["riskLevel"]
+      and _p1_ov_restore.get("model", {}).get("configVersion") == _p1_orig.get("version"))
+
+# --- S4. 数据质量监测（无数据/滞后/缺指标/突变/漂移） ---
+_p1_dq0 = ok("S23 数据质量总览接口返回汇总/设备质量/规则说明", call("GET", "/risk/data-quality", OPR),
+             lambda d: all(k in d["summary"] for k in ("devices", "good", "fair", "poor", "noData", "staleDevices", "avgScore"))
+             and isinstance(d["devices"], list) and len(d["devices"]) == d["summary"]["devices"] and bool(d.get("rule")))
+_p1_dq_none = _p1_find(_p1_dq0.get("devices") if _p1_dq0 else [], _p1_dev_none)
+check("S24 新设备无快照无遥测 → 数据质量「无数据」", _p1_dq_none is not None
+      and _p1_dq_none["qualityLevel"] == "无数据" and _p1_dq_none["hasData"] is False
+      and _p1_dq_none["confidence"] == "无" and any(i["code"] == "NO_DATA" for i in _p1_dq_none["issues"]),
+      str(_p1_dq_none))
+_p1_ov_none = _p1_find(_p1_ov_restore.get("devices"), _p1_dev_none)
+check("S25 无数据设备风险等级为「数据不足」而非低风险（score=0、提示检查采集链路）",
+      _p1_ov_none is not None and _p1_ov_none["riskLevel"] == "数据不足" and float(_p1_ov_none["riskScore"]) == 0
+      and _p1_ov_none["riskWindow"].startswith("未知") and "无监测数据" in _p1_ov_none["summary"]
+      and "采集链路" in _p1_ov_none["suggestion"] and _p1_ov_none["confidence"] == "无",
+      str(_p1_ov_none and (_p1_ov_none.get("riskLevel"), _p1_ov_none.get("summary"))))
+_p1_dq_good = _p1_find(_p1_dq0.get("devices") if _p1_dq0 else [], _p1_dev_good)
+check("S26 快照+近24h平稳遥测齐全 → 数据质量「良好」100 分、高置信度",
+      _p1_dq_good is not None and _p1_dq_good["qualityLevel"] == "良好" and float(_p1_dq_good["score"]) >= 85
+      and _p1_dq_good["confidence"] == "高" and _p1_dq_good["recentPoints24h"] == 10 and not _p1_dq_good["issues"],
+      str(_p1_dq_good and (_p1_dq_good.get("qualityLevel"), _p1_dq_good.get("score"), _p1_dq_good.get("issues"))))
+_p1_dq_spike = _p1_find(_p1_dq0.get("devices") if _p1_dq0 else [], _p1_dev_spike)
+check("S27 传感器突变（最新值较此前中位数偏移>50%）识别 SPIKE 并扣分",
+      _p1_dq_spike is not None and any(i["code"] == "SPIKE" for i in _p1_dq_spike["issues"])
+      and float(_p1_dq_spike["score"]) <= 80 and _p1_dq_spike["qualityLevel"] in ("良好", "一般"),
+      str(_p1_dq_spike and (_p1_dq_spike.get("score"), _p1_dq_spike.get("issues"))))
+_p1_dq_drift = _p1_find(_p1_dq0.get("devices") if _p1_dq0 else [], _p1_dev_drift)
+check("S28 传感器缓慢漂移（>=6点且>=80%同向、累计5%~30%）识别 DRIFT 并扣分",
+      _p1_dq_drift is not None and any(i["code"] == "DRIFT" for i in _p1_dq_drift["issues"])
+      and not any(i["code"] == "SPIKE" for i in _p1_dq_drift["issues"]) and float(_p1_dq_drift["score"]) <= 85,
+      str(_p1_dq_drift and (_p1_dq_drift.get("score"), _p1_dq_drift.get("issues"))))
+_p1_dq_stale = _p1_find(_p1_dq0.get("devices") if _p1_dq0 else [], _p1_dev_stale)
+check("S29 超72h未上报 → 数据质量封顶为「差」、stale=true、含 STALE/NO_TELEMETRY",
+      _p1_dq_stale is not None and _p1_dq_stale["qualityLevel"] == "差" and _p1_dq_stale["stale"] is True
+      and float(_p1_dq_stale["score"]) <= 35 and _p1_dq_stale["confidence"] == "低"
+      and any(i["code"] == "STALE" for i in _p1_dq_stale["issues"])
+      and any(i["code"] == "NO_TELEMETRY" for i in _p1_dq_stale["issues"]),
+      str(_p1_dq_stale and (_p1_dq_stale.get("qualityLevel"), _p1_dq_stale.get("score"), _p1_dq_stale.get("issues"))))
+_p1_ov_stale = _p1_find(_p1_ov_restore.get("devices"), _p1_dev_stale)
+check("S30 有历史快照但数据滞后设备不判为数据不足，摘要标注「数据质量：差（数据滞后）」",
+      _p1_ov_stale is not None and _p1_ov_stale["riskLevel"] != "数据不足"
+      and "数据质量：差（数据滞后）" in _p1_ov_stale["summary"]
+      and _p1_ov_stale["dataQuality"]["qualityLevel"] == "差" and _p1_ov_stale["dataQuality"]["stale"] is True,
+      str(_p1_ov_stale and _p1_ov_stale.get("summary")))
+# 给良好设备补一个仅有历史快照、近24h无遥测的指标，检测缺指标
+_conn = db(); _cur = _conn.cursor()
+_cur.execute("INSERT INTO device_metric(tenant_id,device_id,metric_key,metric_name,metric_value,unit,collected_at) VALUES (1,%s,'exhaust_temp','排气温度',78.0,'℃',%s)", (_p1_dev_good, _p1_now))
+_conn.close()
+_p1_dq1 = ok("S31 数据质量总览重新查询成功", call("GET", "/risk/data-quality", ADM), lambda d: isinstance(d["devices"], list))
+_p1_dq_miss = _p1_find(_p1_dq1.get("devices") if _p1_dq1 else [], _p1_dev_good)
+check("S32 近24h缺少快照对应指标 → 识别 MISSING_METRIC、missingMetrics 列出 exhaust_temp 且扣分",
+      _p1_dq_miss is not None and "exhaust_temp" in _p1_dq_miss.get("missingMetrics", [])
+      and any(i["code"] == "MISSING_METRIC" for i in _p1_dq_miss["issues"])
+      and float(_p1_dq_miss["score"]) < float(_p1_dq_good["score"]) if _p1_dq_good else False,
+      str(_p1_dq_miss and (_p1_dq_miss.get("score"), _p1_dq_miss.get("missingMetrics"))))
+# 设备健康档案复用单设备评估，包含 P1 三个新增模块
+_p1_hp = ok("S33 设备健康档案 risk 节点包含 mlPrediction/rul/dataQuality/confidence",
+            call("GET", f"/devices/{_p1_dev_good}/health-profile", OPR),
+            lambda d: d.get("risk", {}).get("monitored") is True
+            and d["risk"]["mlPrediction"]["ready"] is True
+            and d["risk"]["rul"].get("remainingHours") is not None
+            and d["risk"]["dataQuality"].get("qualityLevel") == "良好"
+            and d["risk"]["confidence"] in ("高", "中", "低"))
+
+# --- S5. RUL 剩余寿命预测总览 ---
+_p1_rul = ok("S34 RUL 总览接口返回汇总/设备列表/工程估计说明", call("GET", "/risk/rul", OPR),
+             lambda d: all(k in d["summary"] for k in ("monitored", "urgent", "high", "medium", "ample", "avgRemainingHours"))
+             and len(d["devices"]) == d["summary"]["monitored"]
+             and d["summary"]["urgent"] + d["summary"]["high"] + d["summary"]["medium"] + d["summary"]["ample"] == d["summary"]["monitored"]
+             and "工程估计" in d.get("note", ""))
+_p1_rdev = _p1_rul.get("devices", []) if _p1_rul else []
+check("S35 RUL 设备列表按剩余小时升序，字段齐全（建议/推荐维护日期/数据质量/等级）",
+      all(float(_p1_rdev[i]["remainingHours"]) <= float(_p1_rdev[i + 1]["remainingHours"]) + 1e-6 for i in range(len(_p1_rdev) - 1))
+      and all(all(k in x for k in ("deviceId", "remainingHours", "remainingDays", "level", "confidence", "basis", "maintenanceAdvice", "recommendedMaintenanceDate", "dataQuality")) for x in _p1_rdev)
+      and all(x["level"] in ("紧急", "偏高", "中", "充足") and float(x["remainingHours"]) >= 0 for x in _p1_rdev),
+      str((_p1_rdev[:1], len(_p1_rdev))))
+_p1_rgood = _p1_find(_p1_rdev, _p1_dev_good)
+check("S36 数据质量良好设备的 RUL 结果标注数据质量良好", _p1_rgood is not None and _p1_rgood.get("dataQuality") == "良好",
+      str(_p1_rgood))
+
+# --- S6. 误报反馈闭环（处理=非误报、忽略=误报、误报率统计、建议生成） ---
+_p1_fb0 = ok("S37 反馈统计接口初始可用（含总数/误报率/处置方式/建议/最近反馈/配置版本）", call("GET", "/risk/feedback/stats", OPR),
+             lambda d: all(k in d["summary"] for k in ("total", "falsePositive", "falsePositiveRate", "ignored", "handled", "byLevel"))
+             and isinstance(d["suggestions"], list) and isinstance(d["recent"], list)
+             and "modelConfigVersion" in d and "configPersisted" in d)
+_p1_ev = ok("S38 触发风险扫描并生成 P1 测试设备风险提醒", call("POST", "/risk/evaluate", ADM),
+            lambda d: all(k in d for k in ("monitored", "highRisk", "critical", "created", "insufficientData")))
+_conn = db(); _cur = _conn.cursor(pymysql.cursors.DictCursor)
+_cur.execute("SELECT * FROM device_risk_alert WHERE device_id=%s AND status='未处理' ORDER BY id DESC LIMIT 1", (_p1_dev_r1,))
+_p1_al1 = _cur.fetchone()
+_cur.execute("SELECT * FROM device_risk_alert WHERE device_id=%s AND status='未处理' ORDER BY id DESC LIMIT 1", (_p1_dev_r2,))
+_p1_al2 = _cur.fetchone(); _conn.close()
+check("S39 两台高风险测试设备生成未处理风险提醒（风险分≥55）",
+      _p1_al1 is not None and _p1_al2 is not None and float(_p1_al1["risk_score"]) >= 55 and float(_p1_al2["risk_score"]) >= 55,
+      str((_p1_al1 and _p1_al1.get("risk_no"), _p1_al2 and _p1_al2.get("risk_no"))))
+_p1_al1_id = _p1_al1["id"] if _p1_al1 else None
+_p1_al2_id = _p1_al2["id"] if _p1_al2 else None
+err("S40 操作工无权处理风险提醒", call("POST", f"/risk/alerts/{_p1_al1_id}/handle", OPR, {"note": "P1非法处理", "falsePositive": False}), 403)
+_p1_h1 = ok("S41 工程师处理风险提醒并标记为非误报（falsePositive=false）",
+            call("POST", f"/risk/alerts/{_p1_al1_id}/handle", ENG, {"note": "P1测试：现场确认轴承磨损并已更换", "falsePositive": False}),
+            lambda d: d["status"] == "已处理" and "P1测试：现场确认" in (d.get("handleNote") or ""))
+err("S42 工程师无权忽略风险提醒（误报认定仅管理员/调度员）",
+    call("POST", f"/risk/alerts/{_p1_al2_id}/ignore", ENG, {"reason": "P1非法忽略", "falsePositive": True}), 403)
+_p1_i2 = ok("S43 调度员忽略风险提醒并标记为误报（falsePositive=true，reason 字段兼容）",
+            call("POST", f"/risk/alerts/{_p1_al2_id}/ignore", DIS, {"reason": "P1测试：判定为传感器误报", "falsePositive": True}),
+            lambda d: d["status"] == "已忽略" and "P1测试：判定为传感器误报" in (d.get("handleNote") or ""))
+_conn = db(); _cur = _conn.cursor(pymysql.cursors.DictCursor)
+_cur.execute("SELECT * FROM risk_feedback WHERE alert_id=%s ORDER BY id DESC LIMIT 1", (_p1_al1_id,))
+_p1_fb1 = _cur.fetchone()
+_cur.execute("SELECT * FROM risk_feedback WHERE alert_id=%s ORDER BY id DESC LIMIT 1", (_p1_al2_id,))
+_p1_fb2 = _cur.fetchone(); _conn.close()
+check("S44 反馈记录落库：处理/忽略动作、误报标记、原因、操作人、设备与风险单号",
+      _p1_fb1 is not None and _p1_fb2 is not None
+      and _p1_fb1["action"] == "处理" and int(_p1_fb1["false_positive"]) == 0
+      and "现场确认轴承磨损" in (_p1_fb1["reason"] or "") and _p1_fb1["creator_name"] == "王强"
+      and _p1_fb2["action"] == "忽略" and int(_p1_fb2["false_positive"]) == 1
+      and "判定为传感器误报" in (_p1_fb2["reason"] or "") and _p1_fb2["creator_name"] == "李建国"
+      and _p1_fb1["device_id"] == _p1_dev_r1 and _p1_fb2["device_id"] == _p1_dev_r2
+      and _p1_fb1["alert_id"] == _p1_al1_id and _p1_fb2["alert_id"] == _p1_al2_id
+      and _p1_fb1["risk_no"] == _p1_al1["risk_no"] and _p1_fb2["risk_no"] == _p1_al2["risk_no"],
+      str((_p1_fb1, _p1_fb2)))
+_p1_fb1s = ok("S45 反馈统计接口统计更新（+2 总数、+1 处理、+1 忽略、误报率反映 1 条误报）", call("GET", "/risk/feedback/stats", OPR),
+              lambda d: d["summary"]["total"] == _p1_fb0["summary"]["total"] + 2
+              and d["summary"]["handled"] == _p1_fb0["summary"]["handled"] + 1
+              and d["summary"]["ignored"] == _p1_fb0["summary"]["ignored"] + 1
+              and d["summary"]["falsePositive"] == _p1_fb0["summary"]["falsePositive"] + 1
+              and abs(float(d["summary"]["falsePositiveRate"]) - round(d["summary"]["falsePositive"] * 100.0 / d["summary"]["total"], 1)) <= 0.06
+              and d["modelConfigVersion"] == _p1_orig.get("version") and d["configPersisted"] == _p1_orig.get("persisted"))
+_p1_fb1d = call("GET", "/risk/feedback/stats", ADM)[2] or {}
+_p1_by_lv = _p1_fb1d.get("summary", {}).get("byLevel", {})
+check("S46 反馈统计按风险等级分桶，最近反馈包含两条测试记录（含误报标记与原因）且给出建议",
+      all(float(_p1_al1["risk_score"]) >= 55 and _p1_al2["risk_score"] >= 55 for _ in [0])
+      and _p1_al1["risk_level"] in _p1_by_lv and _p1_al2["risk_level"] in _p1_by_lv
+      and all(all(k in _p1_by_lv[_lv] for k in ("total", "falsePositive", "ignored", "handled", "falsePositiveRate")) for _lv in (_p1_al1["risk_level"], _p1_al2["risk_level"]))
+      and any(x.get("action") == "处理" and x.get("falsePositive") is False and x.get("creatorName") == "王强" and "现场确认轴承磨损" in (x.get("reason") or "") for x in _p1_fb1d.get("recent", []))
+      and any(x.get("action") == "忽略" and x.get("falsePositive") is True and x.get("creatorName") == "李建国" and "判定为传感器误报" in (x.get("reason") or "") for x in _p1_fb1d.get("recent", []))
+      and len(_p1_fb1d.get("suggestions", [])) >= 1 and "暂无处置反馈" not in _p1_fb1d["suggestions"][0],
+      str((_p1_by_lv, _p1_fb1d.get("suggestions"), _p1_fb1d.get("recent", [])[:2])))
+check("S47 P1 新增只读接口对操作工开放（模型卡/权重/反馈/数据质量/RUL），写配置仍仅管理员",
+      all(call("GET", p, OPR)[0] == 200 for p in ("/risk/model-card", "/risk/model-config", "/risk/feedback/stats", "/risk/data-quality", "/risk/rul"))
+      and call("PUT", "/risk/model-config", OPR, _p1_valid_cfg)[0] == 403)
+check("S48 P1 反馈与配置未影响原有风险总览阈值口径（T-P1-RISK1 仍为高风险/紧急且分数≥55）",
+      _p1_find(_p1_ov_restore.get("devices"), _p1_dev_r1) is not None
+      and _p1_find(_p1_ov_restore.get("devices"), _p1_dev_r1)["riskLevel"] in ("高风险", "紧急")
+      and float(_p1_find(_p1_ov_restore.get("devices"), _p1_dev_r1)["riskScore"]) >= 55)
+
+# =====================================================================
 # 清理：恢复工单/日志/备件消耗到测试前状态，恢复库存，删除测试用户与上传文件
 print("\n========== 清理测试数据 ==========")
 conn = db(); cur = conn.cursor()
 cur.execute("DELETE FROM notification WHERE id > %s", (START_NOTIF_ID,))
 cur.execute("DELETE FROM device_risk_alert WHERE id > %s", (START_RISK_ALERT_ID,))
 cur.execute("DELETE FROM device_maintenance_record WHERE linked_order_id > %s", (START_MAX_ID,))
+# P1 清理：反馈样本、遥测/快照/提醒及模型配置恢复
+cur.execute("DELETE FROM risk_feedback WHERE id > %s", (START_FEEDBACK_ID,))
+cur.execute("DELETE FROM risk_feedback WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P1-%')")
+cur.execute("DELETE FROM device_risk_alert WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P1-%')")
+cur.execute("DELETE FROM alert_record WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P1-%')")
+cur.execute("DELETE FROM device_telemetry WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P1-%')")
+cur.execute("DELETE FROM device_maintenance_record WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P1-%')")
+cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P1-%')")
+cur.execute("DELETE FROM device WHERE device_no LIKE 'T-P1-%'")
+cur.execute("DELETE FROM risk_model_config WHERE tenant_id=1")
+for _r in START_CFG_ROWS:
+    cur.execute("INSERT INTO risk_model_config (id, tenant_id, version, weights_json, thresholds_json, remark, updated_by, updater_name, created_at, updated_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (_r.get("id"), _r.get("tenant_id"), _r.get("version"), _r.get("weights_json"), _r.get("thresholds_json"),
+                 _r.get("remark"), _r.get("updated_by"), _r.get("updater_name"), _r.get("created_at"), _r.get("updated_at")))
 cur.execute("DELETE FROM device_risk_alert WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P0-%')")
 cur.execute("DELETE FROM alert_record WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P0-%')")
 cur.execute("DELETE FROM device_telemetry WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-P0-%')")

@@ -103,6 +103,43 @@
               <div><b>{{ health.stats.avgRepairHours }}h</b><span>平均修复</span></div>
               <div><b>{{ health.stats.maintenanceRecords }}</b><span>维保记录</span></div>
             </div>
+            <div class="health-p1">
+              <div class="health-p1-card" v-if="health.risk.rul">
+                <div class="health-p1-label">剩余使用寿命 RUL</div>
+                <div class="health-p1-value">
+                  {{ health.risk.rul.remainingHours }}<small> 小时 / {{ health.risk.rul.remainingDays }} 天</small>
+                  <el-tag size="small" :type="rulTagType(health.risk.rul.level)" effect="plain" style="margin-left:6px">{{ health.risk.rul.level }}</el-tag>
+                </div>
+                <div class="muted health-p1-line">置信度 {{ health.risk.rul.confidence }} · {{ health.risk.rul.maintenanceAdvice }}</div>
+                <div class="muted health-p1-line">{{ health.risk.rul.basis }}</div>
+              </div>
+              <div class="health-p1-card" v-if="health.risk.mlPrediction && health.risk.mlPrediction.ready">
+                <div class="health-p1-label">ML 故障概率（{{ health.risk.mlPrediction.modelVersion }}）</div>
+                <div class="health-p1-value">
+                  24h {{ pct(health.risk.mlPrediction.probability24h) }} · 72h {{ pct(health.risk.mlPrediction.probability72h) }}
+                  <el-tag size="small" :type="health.risk.mlPrediction.level === '高' ? 'danger' : health.risk.mlPrediction.level === '中' ? 'warning' : 'success'" effect="plain" style="margin-left:6px">{{ health.risk.mlPrediction.level }}风险</el-tag>
+                </div>
+                <div class="muted health-p1-line" v-if="health.risk.mlPrediction.topFeatures && health.risk.mlPrediction.topFeatures.length">
+                  主要贡献：
+                  <span v-for="t in health.risk.mlPrediction.topFeatures.slice(0, 3)" :key="t.key" style="margin-right:8px">{{ t.label }} {{ t.value }}（{{ t.contribution > 0 ? '+' : '' }}{{ t.contribution }}）</span>
+                </div>
+                <div class="muted health-p1-line">{{ health.risk.mlPrediction.note }}</div>
+              </div>
+              <div class="health-p1-card" v-if="health.risk.dataQuality">
+                <div class="health-p1-label">数据质量监测</div>
+                <div class="health-p1-value">
+                  {{ health.risk.dataQuality.qualityLevel }}（{{ health.risk.dataQuality.score }} 分）
+                  <el-tag size="small" :type="qualityTagType(health.risk.dataQuality.qualityLevel)" effect="plain" style="margin-left:6px">置信度 {{ health.risk.dataQuality.confidence }}</el-tag>
+                </div>
+                <div class="muted health-p1-line">
+                  最近上报 {{ health.risk.dataQuality.lastReportAt || '无' }}（距今 {{ health.risk.dataQuality.ageHours ?? '—' }}h）· 近24h {{ health.risk.dataQuality.recentPoints24h }} 点 · 近72h {{ health.risk.dataQuality.recentPoints72h }} 点
+                </div>
+                <div v-if="health.risk.dataQuality.issues && health.risk.dataQuality.issues.length" class="health-p1-issues">
+                  <el-tag v-for="(is, idx) in health.risk.dataQuality.issues" :key="idx" size="small" type="warning" effect="plain">{{ is.label }}：{{ is.detail }}</el-tag>
+                </div>
+                <div v-else class="muted health-p1-line">数据质量良好，无异常问题</div>
+              </div>
+            </div>
           </div>
 
           <div v-if="health.telemetry && health.telemetry.series && health.telemetry.series.length" class="health-section">
@@ -297,6 +334,20 @@ function riskTagType(level) {
   if (level === '未监控') return 'info'
   return 'success'
 }
+function qualityTagType(level) {
+  if (level === '良好') return 'success'
+  if (level === '一般') return 'warning'
+  if (level === '无数据') return 'info'
+  return 'danger'
+}
+function rulTagType(level) {
+  if (level === '紧急') return 'danger'
+  if (level === '偏高' || level === '中') return 'warning'
+  return 'success'
+}
+function pct(v) {
+  return v == null ? '—' : (Number(v) * 100).toFixed(1) + '%'
+}
 function sparkPoints(s) {
   const pts = s.points || []
   if (!pts.length) return ''
@@ -473,6 +524,13 @@ onMounted(async () => {
 .health-stats > div { background: #fff; border: 1px solid #efe4d3; border-radius: 8px; padding: 6px 4px; text-align: center; }
 .health-stats b { display: block; font-size: 16px; color: #3b312a; }
 .health-stats span { font-size: 11px; color: #8a7b6c; }
+.health-p1 { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 10px; }
+.health-p1-card { background: #faf6f0; border: 1px solid #efe4d3; border-radius: 8px; padding: 9px 11px; }
+.health-p1-label { font-size: 11.5px; color: #8a7b6c; margin-bottom: 3px; }
+.health-p1-value { font-size: 15px; font-weight: 700; color: #3b312a; display: flex; align-items: center; flex-wrap: wrap; }
+.health-p1-value small { font-size: 11.5px; font-weight: 400; color: #8a7b6c; }
+.health-p1-line { font-size: 11.5px; line-height: 1.6; margin-top: 4px; }
+.health-p1-issues { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
 .health-section { display: flex; flex-direction: column; gap: 8px; }
 .trend-card { background: #fff; border: 1px solid #eee3d2; border-radius: 8px; padding: 8px 10px; }
 .trend-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 12.5px; flex-wrap: wrap; }

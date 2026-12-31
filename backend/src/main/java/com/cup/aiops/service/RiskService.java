@@ -11,6 +11,7 @@ import com.cup.aiops.entity.Device;
 import com.cup.aiops.entity.DeviceMetric;
 import com.cup.aiops.entity.DeviceRiskAlert;
 import com.cup.aiops.entity.DeviceTelemetry;
+import com.cup.aiops.entity.RiskFeedback;
 import com.cup.aiops.entity.SysTenant;
 import com.cup.aiops.entity.WorkOrder;
 import com.cup.aiops.mapper.AlertRecordMapper;
@@ -19,6 +20,7 @@ import com.cup.aiops.mapper.DeviceMapper;
 import com.cup.aiops.mapper.DeviceMetricMapper;
 import com.cup.aiops.mapper.DeviceRiskAlertMapper;
 import com.cup.aiops.mapper.DeviceTelemetryMapper;
+import com.cup.aiops.mapper.RiskFeedbackMapper;
 import com.cup.aiops.mapper.SysTenantMapper;
 import com.cup.aiops.mapper.WorkOrderMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -83,6 +85,12 @@ public class RiskService {
     private final NotificationService notificationService;
     private final SysTenantMapper tenantMapper;
     private final ObjectMapper objectMapper;
+    private final RiskModelConfigService configService;
+    private final RiskFeatureService featureService;
+    private final RiskMlService riskMlService;
+    private final DataQualityService dataQualityService;
+    private final RulService rulService;
+    private final RiskFeedbackMapper riskFeedbackMapper;
 
     @EventListener(ApplicationReadyEvent.class)
     public void evaluateOnStartup() {
@@ -147,7 +155,7 @@ public class RiskService {
     public Map<String, Object> evaluateCurrentTenant() {
         long start = System.currentTimeMillis();
         List<Device> allDevices = deviceMapper.selectList(new LambdaQueryWrapper<Device>().orderByAsc(Device::getId));
-        List<Assessment> assessments = assessAll(allDevices);
+        List<Assessment> assessments = assessAll(allDevices, configService.load());
 
         List<DeviceRiskAlert> existing = riskAlertMapper.selectList(new LambdaQueryWrapper<DeviceRiskAlert>()
                 .orderByAsc(DeviceRiskAlert::getId));
@@ -159,9 +167,10 @@ public class RiskService {
         }
 
         LocalDateTime now = LocalDateTime.now();
-        int high = 0, critical = 0, medium = 0, low = 0, created = 0, escalated = 0, updated = 0, suppressed = 0;
+        int high = 0, critical = 0, medium = 0, low = 0, created = 0, escalated = 0, updated = 0, suppressed = 0, insufficient = 0;
         for (Assessment a : assessments) {
-            if ("紧急".equals(a.level)) critical++;
+            if ("数据不足".equals(a.level)) insufficient++;
+            else if ("紧急".equals(a.level)) critical++;
             else if ("高风险".equals(a.level)) high++;
             else if ("中风险".equals(a.level)) medium++;
             else low++;
@@ -208,6 +217,7 @@ public class RiskService {
         result.put("critical", critical);
         result.put("mediumRisk", medium);
         result.put("lowRisk", low);
+        result.put("insufficientData", insufficient);
         result.put("created", created);
         result.put("escalated", escalated);
         result.put("updated", updated);
@@ -236,7 +246,7 @@ public class RiskService {
     /** 单台设备风险评分（设备健康档案用；停用/报废设备返回 monitored=false） */
     public Map<String, Object> deviceAssessment(Long deviceId) {
         List<Device> allDevices = deviceMapper.selectList(new LambdaQueryWrapper<Device>().orderByAsc(Device::getId));
-        List<Assessment> assessments = assessAll(allDevices);
+        List<Assessment> assessments = assessAll(allDevices, configService.load());
         for (Assessment a : assessments) {
             if (a.device.getId().equals(deviceId)) {
                 Map<String, Object> m = new LinkedHashMap<>();
@@ -249,6 +259,10 @@ public class RiskService {
                 m.put("summary", a.summary);
                 m.put("suggestion", a.suggestion);
                 m.put("factors", a.factors);
+                m.put("mlPrediction", a.ml);
+                m.put("rul", a.rul);
+                m.put("dataQuality", a.dataQuality);
+                m.put("confidence", a.confidence);
                 m.put("evaluatedAt", DT.format(LocalDateTime.now()));
                 return m;
             }
@@ -294,19 +308,28 @@ public class RiskService {
 
     /** 风险总览（当前租户），每次实时计算 */
     public Map<String, Object> overview() {
+        RiskModelConfigService.Resolved cfg = configService.load();
         List<Device> allDevices = deviceMapper.selectList(new LambdaQueryWrapper<Device>().orderByAsc(Device::getId));
-        List<Assessment> assessments = assessAll(allDevices);
-        assessments.sort(Comparator.comparingDouble((Assessment a) -> a.score).reversed()
+        List<Assessment> assessments = assessAll(allDevices, cfg);
+        assessments.sort(Comparator.comparingDouble((Assessment a) -> "数据不足".equals(a.level) ? -1 : a.score).reversed()
                 .thenComparingLong(a -> a.device.getId()));
 
-        int critical = 0, high = 0, medium = 0, low = 0;
+        int critical = 0, high = 0, medium = 0, low = 0, insufficient = 0, stale = 0, poorQuality = 0;
+        double qualityScoreSum = 0;
         List<Map<String, Object>> devices = new ArrayList<>();
         String now = DT.format(LocalDateTime.now());
         for (Assessment a : assessments) {
-            if ("紧急".equals(a.level)) critical++;
+            if ("数据不足".equals(a.level)) insufficient++;
+            else if ("紧急".equals(a.level)) critical++;
             else if ("高风险".equals(a.level)) high++;
             else if ("中风险".equals(a.level)) medium++;
             else low++;
+            Map<String, Object> dq = a.dataQuality;
+            if (dq != null) {
+                if (Boolean.TRUE.equals(dq.get("stale"))) stale++;
+                if (!"良好".equals(dq.get("qualityLevel")) && !"一般".equals(dq.get("qualityLevel"))) poorQuality++;
+                if (dq.get("score") instanceof Number) qualityScoreSum += ((Number) dq.get("score")).doubleValue();
+            }
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("deviceId", a.device.getId());
             m.put("deviceNo", a.device.getDeviceNo());
@@ -319,6 +342,10 @@ public class RiskService {
             m.put("summary", a.summary);
             m.put("suggestion", a.suggestion);
             m.put("factors", a.factors);
+            m.put("mlPrediction", a.ml);
+            m.put("rul", a.rul);
+            m.put("dataQuality", dq);
+            m.put("confidence", a.confidence);
             m.put("evaluatedAt", now);
             devices.add(m);
         }
@@ -326,24 +353,21 @@ public class RiskService {
                 .eq(DeviceRiskAlert::getStatus, "未处理"));
 
         Map<String, Object> model = new LinkedHashMap<>();
-        model.put("name", "设备潜在风险预测（多因子可解释加权评分）");
-        model.put("version", "v1");
-        model.put("description", "综合指标阈值逼近度、劣化趋势、维保倒计时、近30天故障频次、累计运行时长与当前异常状态，输出 0-100 风险分和未来风险窗口；分数为可审计规则加权，不是黑盒深度模型。");
-        model.put("windowRule", "紧急/高风险=未来24-72小时；中风险=未来3-7天；低风险=未来7天内低概率");
+        model.put("name", "设备潜在风险预测（多因子可解释加权评分 + P1 ML/RUL 辅助）");
+        model.put("version", "v2");
+        model.put("description", "规则主模型：综合指标阈值逼近度、劣化趋势、维保倒计时、近30天故障频次、累计运行时长与当前异常状态输出 0-100 风险分；P1 新增本地逻辑回归故障概率（24h/72h）、RUL 剩余可用小时与数据质量置信度，ML 不替代可审计规则评分。");
+        model.put("windowRule", "紧急/高风险=未来24-72小时；中风险=未来3-7天；低风险=未来7天内低概率；无数据=数据不足（不判定为低风险）");
         model.put("autoScanSeconds", 60);
+        model.put("configVersion", cfg.version);
+        model.put("configPersisted", cfg.persisted);
         Map<String, Object> weights = new LinkedHashMap<>();
-        weights.put("metricProximity", WEIGHT_METRIC);
-        weights.put("trend", WEIGHT_TREND);
-        weights.put("maintenance", WEIGHT_MAINTENANCE);
-        weights.put("faultFreq30d", WEIGHT_FAULT_FREQ);
-        weights.put("runHours", WEIGHT_RUNTIME);
-        weights.put("currentAbnormal", WEIGHT_ABNORMAL);
+        for (String k : RiskModelConfigService.WEIGHT_KEYS) weights.put(k, cfg.weights.get(k));
         model.put("weights", weights);
         Map<String, Object> thresholds = new LinkedHashMap<>();
-        thresholds.put("critical", THRESHOLD_CRITICAL);
-        thresholds.put("high", THRESHOLD_HIGH);
-        thresholds.put("medium", THRESHOLD_MEDIUM);
+        for (String k : RiskModelConfigService.THRESHOLD_KEYS) thresholds.put(k, cfg.thresholds.get(k));
         model.put("thresholds", thresholds);
+        model.put("mlModelVersion", riskMlService.getModelVersion());
+        model.put("mlReady", riskMlService.isLoaded());
 
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("totalDevices", allDevices.size());
@@ -353,8 +377,12 @@ public class RiskService {
         summary.put("high", high);
         summary.put("medium", medium);
         summary.put("low", low);
+        summary.put("insufficientData", insufficient);
         summary.put("highOrCritical", critical + high);
         summary.put("openAlerts", openAlerts);
+        summary.put("staleDevices", stale);
+        summary.put("poorQualityDevices", poorQuality);
+        summary.put("avgDataQuality", assessments.isEmpty() ? 0 : Math.round(qualityScoreSum / assessments.size() * 10.0) / 10.0);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("generatedAt", now);
@@ -379,8 +407,8 @@ public class RiskService {
         return riskAlertMapper.selectPage(new Page<>(1, lim), qw).getRecords();
     }
 
-    /** 处理/忽略风险提醒 */
-    public DeviceRiskAlert handleRiskAlert(Long id, String note, boolean ignore) {
+    /** 处理/忽略风险提醒，并写入误报反馈闭环记录（P1） */
+    public DeviceRiskAlert handleRiskAlert(Long id, String note, boolean ignore, Boolean falsePositive) {
         DeviceRiskAlert rec = riskAlertMapper.selectById(id);
         if (rec == null) throw new BusinessException("风险提醒不存在");
         if (!"未处理".equals(rec.getStatus())) {
@@ -394,7 +422,168 @@ public class RiskService {
         rec.setHandledAt(now);
         rec.setHandleNote(StringUtils.hasText(note) ? note.trim() : (ignore ? "忽略该风险提醒" : "已安排现场核查处置"));
         riskAlertMapper.updateById(rec);
+
+        // 反馈闭环：未显式传入时，忽略默认记为误报（falsePositive=true），处理默认非误报
+        boolean fp = falsePositive != null ? falsePositive : ignore;
+        RiskFeedback fb = new RiskFeedback();
+        fb.setAlertId(rec.getId());
+        fb.setRiskNo(rec.getRiskNo());
+        fb.setDeviceId(rec.getDeviceId());
+        fb.setDeviceName(rec.getDeviceName());
+        fb.setRiskLevel(rec.getRiskLevel());
+        fb.setRiskScore(rec.getRiskScore());
+        fb.setAction(ignore ? "忽略" : "处理");
+        fb.setFalsePositive(fp ? 1 : 0);
+        String reason = StringUtils.hasText(note) ? note.trim() : rec.getHandleNote();
+        if (reason != null && reason.length() > 250) reason = reason.substring(0, 250);
+        fb.setReason(reason);
+        fb.setCreatedBy(u == null ? null : u.userId());
+        fb.setCreatorName(u == null ? "系统" : u.realName());
+        fb.setCreatedAt(now);
+        riskFeedbackMapper.insert(fb);
         return rec;
+    }
+
+    public DeviceRiskAlert handleRiskAlert(Long id, String note, boolean ignore) {
+        return handleRiskAlert(id, note, ignore, null);
+    }
+
+    /** 反馈统计（误报率、按等级/动作分布、最近反馈记录） */
+    public Map<String, Object> feedbackStats() {
+        List<RiskFeedback> all = riskFeedbackMapper.selectList(new LambdaQueryWrapper<RiskFeedback>()
+                .orderByDesc(RiskFeedback::getCreatedAt).orderByDesc(RiskFeedback::getId));
+        int total = all.size(), fp = 0, ignored = 0, handled = 0;
+        Map<String, Map<String, Object>> byLevel = new LinkedHashMap<>();
+        for (RiskFeedback f : all) {
+            boolean isFp = f.getFalsePositive() != null && f.getFalsePositive() == 1;
+            if (isFp) fp++;
+            if ("忽略".equals(f.getAction())) ignored++;
+            else handled++;
+            String lv = f.getRiskLevel() == null ? "未知" : f.getRiskLevel();
+            Map<String, Object> m = byLevel.computeIfAbsent(lv, k -> {
+                Map<String, Object> x = new LinkedHashMap<>();
+                x.put("total", 0);
+                x.put("falsePositive", 0);
+                x.put("ignored", 0);
+                x.put("handled", 0);
+                return x;
+            });
+            m.put("total", ((Number) m.get("total")).intValue() + 1);
+            if (isFp) m.put("falsePositive", ((Number) m.get("falsePositive")).intValue() + 1);
+            if ("忽略".equals(f.getAction())) m.put("ignored", ((Number) m.get("ignored")).intValue() + 1);
+            else m.put("handled", ((Number) m.get("handled")).intValue() + 1);
+        }
+        for (Map<String, Object> m : byLevel.values()) {
+            int t = ((Number) m.get("total")).intValue();
+            int f = ((Number) m.get("falsePositive")).intValue();
+            m.put("falsePositiveRate", t == 0 ? 0 : Math.round(f * 1000.0 / t) / 10.0);
+        }
+        List<Map<String, Object>> recent = new ArrayList<>();
+        for (int i = 0; i < Math.min(20, all.size()); i++) {
+            RiskFeedback f = all.get(i);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", f.getId());
+            m.put("alertId", f.getAlertId());
+            m.put("riskNo", f.getRiskNo());
+            m.put("deviceId", f.getDeviceId());
+            m.put("deviceName", f.getDeviceName());
+            m.put("riskLevel", f.getRiskLevel());
+            m.put("riskScore", f.getRiskScore());
+            m.put("action", f.getAction());
+            m.put("falsePositive", f.getFalsePositive() != null && f.getFalsePositive() == 1);
+            m.put("reason", f.getReason());
+            m.put("creatorName", f.getCreatorName());
+            m.put("createdAt", f.getCreatedAt() == null ? null : DT.format(f.getCreatedAt()));
+            recent.add(m);
+        }
+        RiskModelConfigService.Resolved cfg = configService.load();
+        List<String> suggestions = new ArrayList<>();
+        if (total == 0) {
+            suggestions.add("暂无处置反馈，处理/忽略风险提醒时勾选是否误报即可沉淀反馈数据");
+        } else {
+            double rate = fp * 100.0 / total;
+            if (rate >= 40) suggestions.add("误报率偏高（" + Math.round(rate) + "%），建议在模型配置中降低对应等级或维保/趋势因子权重，或提高高风险阈值");
+            else if (rate >= 20) suggestions.add("存在一定误报（" + Math.round(rate) + "%），建议复核近30天高频误报设备的因子权重");
+            else suggestions.add("误报率处于可接受范围（" + Math.round(rate) + "%），保持当前权重并持续收集反馈");
+        }
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("total", total);
+        summary.put("falsePositive", fp);
+        summary.put("falsePositiveRate", total == 0 ? 0 : Math.round(fp * 1000.0 / total) / 10.0);
+        summary.put("ignored", ignored);
+        summary.put("handled", handled);
+        summary.put("byLevel", byLevel);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("generatedAt", DT.format(LocalDateTime.now()));
+        out.put("summary", summary);
+        out.put("suggestions", suggestions);
+        out.put("recent", recent);
+        out.put("modelConfigVersion", cfg.version);
+        out.put("configPersisted", cfg.persisted);
+        return out;
+    }
+
+    /** 模型卡（P1 故障预测/RUL 离线实验指标与特征说明） */
+    public Map<String, Object> modelCard() {
+        return riskMlService.modelCard();
+    }
+
+    /** 数据质量总览 */
+    public Map<String, Object> dataQualityOverview() {
+        return dataQualityService.overview();
+    }
+
+    /** RUL 总览：按预计剩余可用小时升序 */
+    public Map<String, Object> rulOverview() {
+        List<Device> allDevices = deviceMapper.selectList(new LambdaQueryWrapper<Device>().orderByAsc(Device::getId));
+        List<Assessment> assessments = assessAll(allDevices, configService.load());
+        assessments.sort(Comparator.comparingDouble((Assessment a) -> rulHours(a)).thenComparingLong(a -> a.device.getId()));
+        List<Map<String, Object>> list = new ArrayList<>();
+        int urgent = 0, high = 0, medium = 0, ample = 0;
+        double sum = 0;
+        for (Assessment a : assessments) {
+            Map<String, Object> r = a.rul == null ? Map.of() : a.rul;
+            double h = rulHours(a);
+            sum += h;
+            String lv = String.valueOf(r.getOrDefault("level", "充足"));
+            if ("紧急".equals(lv)) urgent++;
+            else if ("偏高".equals(lv)) high++;
+            else if ("中".equals(lv)) medium++;
+            else ample++;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("deviceId", a.device.getId());
+            m.put("deviceNo", a.device.getDeviceNo());
+            m.put("name", a.device.getName());
+            m.put("riskLevel", a.level);
+            m.put("riskScore", Math.round(a.score * 10.0) / 10.0);
+            m.put("remainingHours", r.get("remainingHours"));
+            m.put("remainingDays", r.get("remainingDays"));
+            m.put("level", lv);
+            m.put("confidence", r.get("confidence"));
+            m.put("basis", r.get("basis"));
+            m.put("maintenanceAdvice", r.get("maintenanceAdvice"));
+            m.put("recommendedMaintenanceDate", r.get("recommendedMaintenanceDate"));
+            m.put("dataQuality", a.dataQuality == null ? null : a.dataQuality.get("qualityLevel"));
+            list.add(m);
+        }
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("monitored", assessments.size());
+        summary.put("urgent", urgent);
+        summary.put("high", high);
+        summary.put("medium", medium);
+        summary.put("ample", ample);
+        summary.put("avgRemainingHours", assessments.isEmpty() ? 0 : Math.round(sum / assessments.size() * 10.0) / 10.0);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("generatedAt", DT.format(LocalDateTime.now()));
+        out.put("summary", summary);
+        out.put("devices", list);
+        out.put("note", "RUL 为趋势外推/维保窗口/运行时长/ML岭回归多边界取最小的工程估计，用于预防性维护排程参考，不替代现场检测。");
+        return out;
+    }
+
+    private double rulHours(Assessment a) {
+        if (a.rul != null && a.rul.get("remainingHours") instanceof Number) return ((Number) a.rul.get("remainingHours")).doubleValue();
+        return Double.MAX_VALUE;
     }
 
     // ------------------------------------------------------------------ 评分模型
@@ -407,9 +596,13 @@ public class RiskService {
         String summary;
         String suggestion;
         List<Map<String, Object>> factors;
+        Map<String, Object> ml;
+        Map<String, Object> rul;
+        Map<String, Object> dataQuality;
+        String confidence;
     }
 
-    private List<Assessment> assessAll(List<Device> allDevices) {
+    private List<Assessment> assessAll(List<Device> allDevices, RiskModelConfigService.Resolved cfg) {
         List<AlertRule> rules = ruleMapper.selectList(new LambdaQueryWrapper<AlertRule>()
                 .eq(AlertRule::getEnabled, 1).orderByAsc(AlertRule::getId));
         Map<String, AlertRule> metricRules = new LinkedHashMap<>();
@@ -423,18 +616,23 @@ public class RiskService {
                 .orderByAsc(DeviceMetric::getId));
         Map<String, List<DeviceMetric>> history = new HashMap<>();
         Map<String, DeviceMetric> latest = new HashMap<>();
+        Map<Long, List<DeviceMetric>> metricsByDevice = new HashMap<>();
         for (DeviceMetric m : metrics) {
             String key = m.getDeviceId() + "|" + m.getMetricKey();
             history.computeIfAbsent(key, k -> new ArrayList<>()).add(m);
             latest.put(key, m);
+            metricsByDevice.computeIfAbsent(m.getDeviceId(), k -> new ArrayList<>()).add(m);
         }
-        // P0：遥测时序历史（近 72h）优先用于劣化趋势计算，解决原快照数据趋势样本不足的问题
+        // P0/P1：遥测时序历史（近 72h）用于劣化趋势、数据质量与特征工程
         Map<String, List<DeviceTelemetry>> telHistory = new HashMap<>();
+        Map<Long, List<DeviceTelemetry>> telByDevice = new HashMap<>();
         LocalDateTime telSince = LocalDateTime.now().minusHours(72);
-        for (DeviceTelemetry t : telemetryMapper.selectList(new LambdaQueryWrapper<DeviceTelemetry>()
+        List<DeviceTelemetry> telRows = telemetryMapper.selectList(new LambdaQueryWrapper<DeviceTelemetry>()
                 .ge(DeviceTelemetry::getCollectedAt, telSince)
-                .orderByAsc(DeviceTelemetry::getCollectedAt).orderByAsc(DeviceTelemetry::getId))) {
+                .orderByAsc(DeviceTelemetry::getCollectedAt).orderByAsc(DeviceTelemetry::getId));
+        for (DeviceTelemetry t : telRows) {
             telHistory.computeIfAbsent(t.getDeviceId() + "|" + t.getMetricKey(), k -> new ArrayList<>()).add(t);
+            telByDevice.computeIfAbsent(t.getDeviceId(), k -> new ArrayList<>()).add(t);
         }
         Map<Long, Integer> severeOpenByDevice = new HashMap<>();
         for (AlertRecord a : alertRecordMapper.selectList(new LambdaQueryWrapper<AlertRecord>()
@@ -455,7 +653,8 @@ public class RiskService {
         for (Device d : allDevices) {
             // 停用/报废设备不产生运行风险，避免占用风险提醒
             if (!"正常".equals(d.getStatus()) && !"维修中".equals(d.getStatus())) continue;
-            out.add(assessDevice(d, metricRules, latest, history, telHistory, severeOpenByDevice, faultCountByDevice));
+            out.add(assessDevice(d, metricRules, latest, history, telHistory, severeOpenByDevice, faultCountByDevice,
+                    metricsByDevice, telByDevice, cfg));
         }
         return out;
     }
@@ -463,7 +662,16 @@ public class RiskService {
     private Assessment assessDevice(Device d, Map<String, AlertRule> metricRules, Map<String, DeviceMetric> latest,
                                    Map<String, List<DeviceMetric>> history, Map<String, List<DeviceTelemetry>> telHistory,
                                    Map<Long, Integer> severeOpenByDevice,
-                                   Map<Long, Integer> faultCountByDevice) {
+                                   Map<Long, Integer> faultCountByDevice,
+                                   Map<Long, List<DeviceMetric>> metricsByDevice,
+                                   Map<Long, List<DeviceTelemetry>> telByDevice,
+                                   RiskModelConfigService.Resolved cfg) {
+        final double wMetric = cfg.weight("metricProximity");
+        final double wTrend = cfg.weight("trend");
+        final double wMaint = cfg.weight("maintenance");
+        final double wFault = cfg.weight("faultFreq30d");
+        final double wRun = cfg.weight("runHours");
+        final double wAbn = cfg.weight("currentAbnormal");
         List<Map<String, Object>> factors = new ArrayList<>();
         List<String> positiveDetails = new ArrayList<>();
 
@@ -486,7 +694,7 @@ public class RiskService {
             } else {
                 ratio = val <= 0 ? 1.5 : warn / val;
             }
-            double sc = clamp((ratio - 0.65) / 0.35) * WEIGHT_METRIC;
+            double sc = clamp((ratio - 0.65) / 0.35) * wMetric;
             if (sc > metricScore || (sc == metricScore && ratio > topRatio)) {
                 metricScore = sc;
                 topRule = rule;
@@ -499,10 +707,10 @@ public class RiskService {
             String detail = topMetricName(topMetric, topRule) + " " + num(topMetric.getMetricValue().doubleValue()) + unit
                     + (topRatio >= 1 ? "，已达警告阈值 " : "，约为警告阈值 ")
                     + num(topRule.getWarnValue().doubleValue()) + unit + " 的 " + Math.round(topRatio * 100) + "%";
-            factors.add(factor("metricProximity", "指标逼近阈值", metricScore, WEIGHT_METRIC, detail));
+            factors.add(factor("metricProximity", "指标逼近阈值", metricScore, wMetric, detail));
             if (metricScore > 0) positiveDetails.add(detail);
         } else {
-            factors.add(factor("metricProximity", "指标逼近阈值", 0, WEIGHT_METRIC, "暂无匹配的指标规则或有效读数"));
+            factors.add(factor("metricProximity", "指标逼近阈值", 0, wMetric, "暂无匹配的指标规则或有效读数"));
         }
 
         // 2) 劣化趋势（10）：同一指标多次读数，最新值向不利方向变化
@@ -546,13 +754,13 @@ public class RiskService {
             }
         }
         if (hasMulti && trendWorsen > 0) {
-            trendScore = Math.min(WEIGHT_TREND, trendWorsen * 100 * 2);
+            trendScore = Math.min(wTrend, trendWorsen * 100 * 2);
             trendDetail = trendMetricText;
             positiveDetails.add(trendDetail);
         } else if (hasMulti) {
             trendDetail = "最近读数未呈劣化趋势";
         }
-        factors.add(factor("trend", "劣化趋势", trendScore, WEIGHT_TREND, trendDetail));
+        factors.add(factor("trend", "劣化趋势", trendScore, wTrend, trendDetail));
 
         // 3) 维保倒计时（15）
         double maintScore = 0;
@@ -561,57 +769,75 @@ public class RiskService {
             LocalDate due = d.getLastMaintenanceDate().plusDays(d.getMaintenanceCycleDays());
             long days = java.time.temporal.ChronoUnit.DAYS.between(LocalDate.now(), due);
             if (days <= 0) {
-                maintScore = WEIGHT_MAINTENANCE;
+                maintScore = wMaint;
                 maintDetail = "已逾期维保 " + (-days) + " 天（应于 " + due + " 前完成）";
             } else if (days <= 7) {
-                maintScore = 12;
+                maintScore = wMaint * 0.8;
                 maintDetail = "距下次维保仅剩 " + days + " 天（周期 " + d.getMaintenanceCycleDays() + " 天）";
             } else if (days <= 30) {
-                maintScore = 8;
+                maintScore = wMaint * 8.0 / 15.0;
                 maintDetail = "距下次维保 " + days + " 天（周期 " + d.getMaintenanceCycleDays() + " 天）";
             } else if (days <= 60) {
-                maintScore = 4;
+                maintScore = wMaint * 4.0 / 15.0;
                 maintDetail = "距下次维保 " + days + " 天（周期 " + d.getMaintenanceCycleDays() + " 天）";
             } else {
                 maintDetail = "距下次维保 " + days + " 天（周期 " + d.getMaintenanceCycleDays() + " 天）";
             }
             if (maintScore > 0) positiveDetails.add(maintDetail);
         }
-        factors.add(factor("maintenance", "维保倒计时", maintScore, WEIGHT_MAINTENANCE, maintDetail));
+        factors.add(factor("maintenance", "维保倒计时", maintScore, wMaint, maintDetail));
 
         // 4) 近 30 天故障频次（20）
         int faults = faultCountByDevice.getOrDefault(d.getId(), 0);
-        double faultScore = Math.min(WEIGHT_FAULT_FREQ, faults / 12.0 * WEIGHT_FAULT_FREQ);
+        double faultScore = Math.min(wFault, faults / 12.0 * wFault);
         String faultDetail = "近30天非取消工单 " + faults + " 次（12 次计满分）";
-        factors.add(factor("faultFreq30d", "近30天故障频次", faultScore, WEIGHT_FAULT_FREQ, faultDetail));
+        factors.add(factor("faultFreq30d", "近30天故障频次", faultScore, wFault, faultDetail));
         if (faultScore >= 8) positiveDetails.add(faultDetail);
 
         // 5) 累计运行时长（10）
         int runHours = d.getRunHours() == null ? 0 : d.getRunHours();
-        double runScore = Math.min(WEIGHT_RUNTIME, runHours * 1.0 / RUNTIME_FULL_HOURS * WEIGHT_RUNTIME);
+        double runScore = Math.min(wRun, runHours * 1.0 / RUNTIME_FULL_HOURS * wRun);
         String runDetail = "累计运行 " + runHours + " h（大修参考 " + RUNTIME_FULL_HOURS + " h）";
-        factors.add(factor("runHours", "累计运行时长", runScore, WEIGHT_RUNTIME, runDetail));
+        factors.add(factor("runHours", "累计运行时长", runScore, wRun, runDetail));
         if (runScore >= 8) positiveDetails.add(runDetail);
 
         // 6) 当前异常状态（10）
         boolean repairing = "维修中".equals(d.getStatus());
         int severeOpen = severeOpenByDevice.getOrDefault(d.getId(), 0);
-        double abnormalScore = Math.min(WEIGHT_ABNORMAL, (repairing ? 6 : 0) + severeOpen * 4);
+        double abnormalScore = Math.min(wAbn, (repairing ? wAbn * 0.6 : 0) + severeOpen * wAbn * 0.4);
         String abnormalDetail;
         if (repairing && severeOpen > 0) abnormalDetail = "设备处于维修中；存在未处理严重预警 " + severeOpen + " 条";
         else if (repairing) abnormalDetail = "设备处于维修中";
         else if (severeOpen > 0) abnormalDetail = "存在未处理严重预警 " + severeOpen + " 条";
         else abnormalDetail = "设备状态正常，无未处理严重预警";
-        factors.add(factor("currentAbnormal", "当前异常状态", abnormalScore, WEIGHT_ABNORMAL, abnormalDetail));
+        factors.add(factor("currentAbnormal", "当前异常状态", abnormalScore, wAbn, abnormalDetail));
         if (abnormalScore > 0) positiveDetails.add(abnormalDetail);
 
         double total = Math.round((metricScore + trendScore + maintScore + faultScore + runScore + abnormalScore) * 10.0) / 10.0;
         total = Math.max(0, Math.min(100, total));
-        String level = total >= THRESHOLD_CRITICAL ? "紧急"
-                : total >= THRESHOLD_HIGH ? "高风险"
-                : total >= THRESHOLD_MEDIUM ? "中风险" : "低风险";
-        String window = (total >= THRESHOLD_HIGH) ? "未来 24-72 小时"
-                : total >= THRESHOLD_MEDIUM ? "未来 3-7 天" : "未来 7 天内低概率";
+        double thCritical = cfg.threshold("critical");
+        double thHigh = cfg.threshold("high");
+        double thMedium = cfg.threshold("medium");
+        String level = total >= thCritical ? "紧急"
+                : total >= thHigh ? "高风险"
+                : total >= thMedium ? "中风险" : "低风险";
+        String window = (total >= thHigh) ? "未来 24-72 小时"
+                : (total >= thMedium) ? "未来 3-7 天" : "未来 7 天内低概率";
+
+        // P1：数据质量、12 维特征、ML 故障概率与 RUL
+        Map<String, Object> quality = dataQualityService.analyze(d,
+                metricsByDevice.getOrDefault(d.getId(), List.of()),
+                telByDevice.getOrDefault(d.getId(), List.of()));
+        RiskFeatureService.FeatureResult feature = featureService.extract(d, metricRules, latest, history, telHistory,
+                severeOpen, faults);
+        Map<String, Object> ml = riskMlService.predict(feature.values);
+        Map<String, Object> rul = rulService.estimate(d, feature, quality, ml);
+        boolean insufficient = "无数据".equals(quality.get("qualityLevel"));
+        if (insufficient) {
+            total = 0;
+            level = "数据不足";
+            window = "未知（缺少监测数据）";
+        }
 
         List<String> summaryParts = new ArrayList<>();
         factors.stream()
@@ -621,25 +847,41 @@ public class RiskService {
                     double sc = ((Number) f.get("score")).doubleValue();
                     if (sc > 0) summaryParts.add(String.valueOf(f.get("detail")));
                 });
-        String summary = summaryParts.isEmpty()
-                ? d.getName() + " 各项监测指标平稳，暂无显著风险信号（" + num(total) + " 分/" + level + "）"
-                : d.getName() + "：" + String.join("；", summaryParts) + "（" + num(total) + " 分/" + level + "）";
+        String summary;
+        if (insufficient) {
+            summary = d.getName() + "：无监测数据，无法评估运行风险（不判定为低风险）";
+        } else {
+            summary = summaryParts.isEmpty()
+                    ? d.getName() + " 各项监测指标平稳，暂无显著风险信号（" + num(total) + " 分/" + level + "）"
+                    : d.getName() + "：" + String.join("；", summaryParts) + "（" + num(total) + " 分/" + level + "）";
+            String qLevel = String.valueOf(quality.getOrDefault("qualityLevel", "良好"));
+            if (!"良好".equals(qLevel)) {
+                summary += "；数据质量：" + qLevel + (Boolean.TRUE.equals(quality.get("stale")) ? "（数据滞后）" : "");
+            }
+        }
 
         String suggestion;
-        if (topRule != null && topRatio >= 1) {
+        if (insufficient) {
+            suggestion = "检查设备数据采集链路并补充传感器读数后再评估风险，切勿按低风险放行";
+        } else if (topRule != null && topRatio >= 1) {
             suggestion = "优先复核" + topMetricName(topMetric, topRule) + "并安排现场点检，结合趋势判断是否需要停机检修";
-        } else if (topRule != null && metricScore >= 20) {
+        } else if (topRule != null && metricScore >= wMetric * 0.57) {
             suggestion = "关注" + topMetricName(topMetric, topRule) + "变化趋势，提前安排预防性点检";
-        } else if (maintScore >= 8) {
+        } else if (maintScore >= wMaint * 0.5) {
             suggestion = "尽快安排预防性维保，避免维保逾期演变为故障";
-        } else if (faultScore >= 8) {
+        } else if (faultScore >= wFault * 0.4) {
             suggestion = "开展故障根因分析，安排预防性检修并复核备件储备";
-        } else if (runScore >= 8) {
+        } else if (runScore >= wRun * 0.8) {
             suggestion = "纳入大修/保养计划，持续关注累计运行时长";
-        } else if (abnormalScore >= 6) {
+        } else if (abnormalScore >= wAbn * 0.6) {
             suggestion = "跟进当前维修工单，修复后复测关键指标并确认设备状态";
         } else {
             suggestion = "保持常规巡检与指标采集";
+        }
+        String qLevel = String.valueOf(quality.getOrDefault("qualityLevel", "良好"));
+        boolean freshQualityProblem = !"良好".equals(qLevel) && !"一般".equals(qLevel) && !Boolean.TRUE.equals(quality.get("stale"));
+        if (!insufficient && freshQualityProblem) {
+            suggestion = "数据质量" + qLevel + "，先核查采集链路/传感器；" + suggestion;
         }
 
         Assessment a = new Assessment();
@@ -650,6 +892,10 @@ public class RiskService {
         a.summary = summary;
         a.suggestion = suggestion;
         a.factors = factors;
+        a.ml = ml;
+        a.rul = rul;
+        a.dataQuality = quality;
+        a.confidence = String.valueOf(quality.getOrDefault("confidence", "低"));
         return a;
     }
 

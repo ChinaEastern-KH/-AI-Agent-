@@ -82,8 +82,14 @@ export const updateAlertRule = (id, data) => request.put(`/alerts/rules/${id}`, 
 export const getRiskOverview = () => request.get('/risk/overview')
 export const evaluateRisk = () => request.post('/risk/evaluate')
 export const getRiskAlerts = (params) => request.get('/risk/alerts', { params })
-export const handleRiskAlert = (id, note) => request.post(`/risk/alerts/${id}/handle`, { note })
-export const ignoreRiskAlert = (id, note) => request.post(`/risk/alerts/${id}/ignore`, { note })
+export const handleRiskAlert = (id, note, falsePositive) => request.post(`/risk/alerts/${id}/handle`, { note, falsePositive })
+export const ignoreRiskAlert = (id, note, falsePositive = true) => request.post(`/risk/alerts/${id}/ignore`, { note, falsePositive })
+export const getRiskModelCard = () => request.get('/risk/model-card')
+export const getRiskModelConfig = () => request.get('/risk/model-config')
+export const updateRiskModelConfig = (data) => request.put('/risk/model-config', data)
+export const getRiskFeedbackStats = () => request.get('/risk/feedback/stats')
+export const getRiskDataQuality = () => request.get('/risk/data-quality')
+export const getRiskRul = () => request.get('/risk/rul')
 
 // ---- 绩效统计与数据库备份 ----
 export const getPerformanceStats = () => request.get('/stats/performance')
