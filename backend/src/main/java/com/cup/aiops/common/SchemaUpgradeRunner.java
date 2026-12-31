@@ -88,6 +88,25 @@ public class SchemaUpgradeRunner implements ApplicationRunner {
                     + "KEY idx_triple_tenant_fault (tenant_id, fault_name)"
                     + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='图谱三元组：故障-原因-维修方案（LLM 抽取）'");
 
+            // ---------- 2026-12-31：设备风险预测提醒（独立于阈值规则预警） ----------
+            jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS device_risk_alert ("
+                    + "id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,"
+                    + "tenant_id BIGINT NOT NULL DEFAULT 1,"
+                    + "risk_no VARCHAR(40) NOT NULL,"
+                    + "device_id BIGINT NOT NULL, device_name VARCHAR(100) NOT NULL,"
+                    + "risk_level VARCHAR(16) NOT NULL COMMENT '高风险/紧急',"
+                    + "risk_score DECIMAL(6,2) NOT NULL,"
+                    + "risk_window VARCHAR(40) DEFAULT NULL,"
+                    + "factors_json TEXT DEFAULT NULL,"
+                    + "summary VARCHAR(500) DEFAULT NULL,"
+                    + "suggestion VARCHAR(500) DEFAULT NULL,"
+                    + "status VARCHAR(16) NOT NULL DEFAULT '未处理' COMMENT '未处理/已处理/已忽略',"
+                    + "handled_by BIGINT DEFAULT NULL, handler_name VARCHAR(64) DEFAULT NULL,"
+                    + "handled_at DATETIME DEFAULT NULL, handle_note VARCHAR(255) DEFAULT NULL,"
+                    + "triggered_at DATETIME NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,"
+                    + "KEY idx_risk_tenant_device (tenant_id, device_id), KEY idx_risk_tenant_status (tenant_id, status)"
+                    + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='设备潜在风险预测提醒'");
+
             // ---------- 预警规则种子（按租户默认 1；新租户由 TenantService 复制） ----------
             jdbcTemplate.update("INSERT IGNORE INTO alert_rule (tenant_id, rule_code, rule_name, rule_type, metric_key, operator, warn_value, crit_value, unit, enabled, description) VALUES "
                     + "(1, 'RUN_HOURS_HIGH', '累计运行时长预警', 'run_hours', 'run_hours', '>=', 16000.00, 20000.00, 'h', 1, '设备累计运行时长 ≥ 16000h 警告（需重点保养），≥ 20000h 严重（建议大修）'), "

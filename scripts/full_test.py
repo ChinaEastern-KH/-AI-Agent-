@@ -642,6 +642,7 @@ conn = db(); cur = conn.cursor()
 # 先清理 L 段临时预警设备（T-ALT-1/2/3），使后续 M/N 段（及图谱重建）面对的就是 20 台种子设备
 cur.execute("DELETE FROM work_order_log WHERE order_id IN (SELECT id FROM work_order WHERE order_no LIKE 'WOFQ%')")
 cur.execute("DELETE FROM work_order WHERE order_no LIKE 'WOFQ%'")
+cur.execute("DELETE FROM device_risk_alert WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
 cur.execute("DELETE FROM alert_record WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
 cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
 cur.execute("DELETE FROM device WHERE device_no LIKE 'T-ALT-%'")
@@ -1140,11 +1141,93 @@ al2 = ok("P79 子租户预警列表可见本租户预警", call("GET", "/alerts?
 ok("P80 默认租户预警列表看不到子租户预警", call("GET", "/alerts?keyword=分区1号空压机", ADM), lambda d: d["total"] == 0)
 
 # =====================================================================
+print("\n========== Q. 设备风险预测与主动提醒 ==========")
+ov0 = ok("Q1 管理员获取设备风险预测总览", call("GET", "/risk/overview", ADM),
+         lambda d: d["summary"]["monitored"] >= 15 and len(d["devices"]) == d["summary"]["monitored"]
+         and len(d["model"]["weights"]) == 6 and sum(d["model"]["weights"].values()) == 100
+         and d["summary"]["totalDevices"] == d["summary"]["monitored"] + d["summary"]["excluded"])
+_risk_devs = ov0["devices"] if ov0 else []
+check("Q2 风险分按降序排列且等级/预测窗口映射正确",
+      len(_risk_devs) > 0 and all(float(_risk_devs[i]["riskScore"]) >= float(_risk_devs[i + 1]["riskScore"]) for i in range(len(_risk_devs) - 1))
+      and all((d["riskLevel"] == "紧急" and float(d["riskScore"]) >= 70) or (d["riskLevel"] == "高风险" and 55 <= float(d["riskScore"]) < 70)
+              or (d["riskLevel"] == "中风险" and 35 <= float(d["riskScore"]) < 55)
+              or (d["riskLevel"] == "低风险" and float(d["riskScore"]) < 35) for d in _risk_devs)
+      and all((d["riskLevel"] in ("高风险", "紧急") and d["riskWindow"] == "未来 24-72 小时")
+              or (d["riskLevel"] == "中风险" and d["riskWindow"] == "未来 3-7 天")
+              or (d["riskLevel"] == "低风险" and "低概率" in d["riskWindow"]) for d in _risk_devs),
+      str([(d["name"], d["riskScore"], d["riskLevel"], d["riskWindow"]) for d in _risk_devs[:4]]))
+check("Q3 风险评分因子完整（6 项且满分合计 100）",
+      all(len(d["factors"]) == 6 and sum(float(f["max"]) for f in d["factors"]) == 100
+          and {f["code"] for f in d["factors"]} == {"metricProximity", "trend", "maintenance", "faultFreq30d", "runHours", "currentAbnormal"}
+          for d in _risk_devs[:5]), str(_risk_devs[0]["factors"] if _risk_devs else []))
+ok("Q4 操作工可只读查看风险总览", call("GET", "/risk/overview", OPR), lambda d: d["summary"]["monitored"] >= 15)
+err("Q5 操作工无权手动触发风险扫描", call("POST", "/risk/evaluate", OPR), 403)
+err("Q5 工程师无权手动触发风险扫描", call("POST", "/risk/evaluate", ENG), 403)
+
+# 创建两台临时高风险设备：振动 8.0（超严重阈值）+ 维保逾期 10 天 + 运行 19000h => 35+15+9.5 = 59.5 高风险
+_rA = ok("Q6 新增临时风险设备 A", call("POST", "/devices", ADM, {"deviceNo": "T-RISK-A", "name": "测试风险设备A", "categoryId": 1, "status": "正常", "runHours": 19000}), lambda d: d["id"])
+_rB = ok("Q6 新增临时风险设备 B", call("POST", "/devices", ADM, {"deviceNo": "T-RISK-B", "name": "测试风险设备B", "categoryId": 1, "status": "正常", "runHours": 19000}), lambda d: d["id"])
+RA_ID = _rA["id"] if _rA else None
+RB_ID = _rB["id"] if _rB else None
+conn = db(); cur = conn.cursor()
+for _rid in (RA_ID, RB_ID):
+    cur.execute("UPDATE device SET last_maintenance_date=DATE_SUB(CURDATE(), INTERVAL 40 DAY), maintenance_cycle_days=30 WHERE id=%s", (_rid,))
+    cur.execute("INSERT INTO device_metric(tenant_id, device_id, metric_key, metric_name, metric_value, unit) VALUES (1,%s,'vibration','振动烈度',8.0,'mm/s')", (_rid,))
+conn.close()
+
+_ev = call("POST", "/risk/evaluate", ADM)
+check("Q7 手动风险扫描返回统计字段且包含高风险设备",
+      _ev[0] == 200 and all(k in (_ev[2] or {}) for k in ("monitored", "highRisk", "critical", "created", "escalated", "updated", "suppressed", "open", "durationMs"))
+      and _ev[2]["highRisk"] + _ev[2]["critical"] >= 2 and _ev[2]["monitored"] >= 17, str(_ev[2]))
+conn = db(); cur = conn.cursor(pymysql.cursors.DictCursor)
+cur.execute("SELECT * FROM device_risk_alert WHERE device_id IN (%s,%s) ORDER BY id", (RA_ID, RB_ID))
+ra_rows = cur.fetchall(); conn.close()
+check("Q8 高风险临时设备自动生成风险提醒（编号 RK+日期+流水 / 未处理 / 高风险 / 分数≥55）",
+      len(ra_rows) == 2 and all(_re.match(r"^RK\d{11}$", r["risk_no"]) for r in ra_rows)
+      and all(r["status"] == "未处理" and r["risk_level"] == "高风险" and float(r["risk_score"]) >= 55 and r["risk_window"] == "未来 24-72 小时" for r in ra_rows),
+      str([(r["risk_no"], r["device_name"], r["risk_level"], float(r["risk_score"])) for r in ra_rows]))
+_ev2 = call("POST", "/risk/evaluate", ADM)
+check("Q9 重复风险扫描幂等：不重复生成未处理提醒",
+      _ev2[0] == 200 and _ev2[2]["created"] == 0 and _ev2[2]["escalated"] == 0
+      and _ev2[2]["open"] == _ev[2]["open"], str(_ev2[2]))
+_ov2 = call("GET", "/risk/overview", ADM)[2]
+_td_a = next((d for d in (_ov2 or {}).get("devices", []) if d["deviceId"] == RA_ID), None)
+check("Q10 风险总览包含临时高风险设备且给出预测窗口/因子依据/处置建议",
+      _td_a is not None and _td_a["riskLevel"] == "高风险" and float(_td_a["riskScore"]) >= 55
+      and "24-72" in _td_a["riskWindow"] and "振动烈度" in _td_a["summary"]
+      and len(_td_a["factors"]) == 6 and any("振动烈度" in f["detail"] for f in _td_a["factors"])
+      and bool(_td_a["suggestion"]), str(_td_a)[:160])
+_ra = ra_rows[0] if len(ra_rows) > 0 else None
+_rb = ra_rows[1] if len(ra_rows) > 1 else None
+err("Q11 操作工无权处理风险提醒", call("POST", f"/risk/alerts/{_ra['id']}/handle", OPR, {"note": "x"}), 403)
+err("Q11 工程师无权忽略风险提醒", call("POST", f"/risk/alerts/{_rb['id']}/ignore", ENG, {"note": "x"}), 403)
+ok("Q12 工程师可处理风险提醒并记录处理人", call("POST", f"/risk/alerts/{_ra['id']}/handle", ENG, {"note": "已安排现场点检"}),
+   lambda d: d["status"] == "已处理" and d["handlerName"] == "王强" and d["handledAt"])
+err("Q13 已处理风险提醒不可重复处理", call("POST", f"/risk/alerts/{_ra['id']}/handle", ADM, {"note": "x"}), 400)
+ok("Q13 调度员可忽略风险提醒并记录处理人", call("POST", f"/risk/alerts/{_rb['id']}/ignore", DIS, {"note": "已排期停机检查"}),
+   lambda d: d["status"] == "已忽略" and d["handlerName"] == "李建国")
+_ev3 = call("POST", "/risk/evaluate", ADM)
+check("Q14 已处理/已忽略且风险未加剧时再次扫描不再提醒",
+      _ev3[0] == 200 and _ev3[2]["created"] == 0 and _ev3[2]["suppressed"] >= 2, str(_ev3[2]))
+_flt = call("GET", "/risk/alerts?status=已处理&keyword=测试风险设备A", ADM)
+check("Q15 风险提醒列表支持状态与关键字筛选", _flt[0] == 200 and len(_flt[2]) == 1 and _flt[2][0]["deviceId"] == RA_ID
+      and _flt[2][0]["status"] == "已处理", str(_flt[2])[:160])
+_ov_t2 = call("GET", "/risk/overview", T2)
+check("Q16 子租户风险总览不包含默认租户设备", _ov_t2[0] == 200
+      and all(d["deviceId"] not in (1, 2, 3, 9, RA_ID, RB_ID) for d in _ov_t2[2]["devices"])
+      and all(d["name"] not in ("1号空压机", "2号空压机", "3号空压机", "2号离心泵", "1号离心泵") and "测试风险设备" not in d["name"] for d in _ov_t2[2]["devices"]),
+      str([(d["deviceId"], d["name"]) for d in _ov_t2[2]["devices"]][:5]))
+
+# =====================================================================
 # 清理：恢复工单/日志/备件消耗到测试前状态，恢复库存，删除测试用户与上传文件
 print("\n========== 清理测试数据 ==========")
 conn = db(); cur = conn.cursor()
+cur.execute("DELETE FROM device_risk_alert WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-RISK-%')")
+cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-RISK-%')")
+cur.execute("DELETE FROM device WHERE device_no LIKE 'T-RISK-%'")
 cur.execute("DELETE FROM work_order_log WHERE order_id IN (SELECT id FROM work_order WHERE order_no LIKE 'WOFQ%')")
 cur.execute("DELETE FROM work_order WHERE order_no LIKE 'WOFQ%'")
+cur.execute("DELETE FROM device_risk_alert WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
 cur.execute("DELETE FROM alert_record WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
 cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE device_no LIKE 'T-ALT-%')")
 cur.execute("DELETE FROM device WHERE device_no LIKE 'T-ALT-%'")
@@ -1162,6 +1245,7 @@ _t2 = cur.execute("SELECT id FROM sys_tenant WHERE code=%s", (T2_CODE,))
 _t2_row = cur.fetchone()
 if _t2_row:
     _t2id = _t2_row[0]
+    cur.execute("DELETE FROM device_risk_alert WHERE tenant_id=%s", (_t2id,))
     cur.execute("DELETE FROM alert_record WHERE tenant_id=%s", (_t2id,))
     cur.execute("DELETE FROM device_metric WHERE device_id IN (SELECT id FROM device WHERE tenant_id=%s)", (_t2id,))
     cur.execute("DELETE FROM device WHERE tenant_id=%s", (_t2id,))

@@ -248,6 +248,11 @@ def main():
               wb_cards == 6 and page.locator(".quick-card").count() == 6 and "系统管理员" in page.locator(".role-badge").inner_text(),
               f"cards={wb_cards} quick={page.locator('.quick-card').count()}")
         check("U2c 管理员工作台待办含待派单池", "待派单工单" in page.locator(".workbench").inner_text())
+        check("U2d 管理员工作台显示设备风险预测提醒条（含高风险设备）",
+              page.locator(".risk-banner").count() == 1 and "风险预测提醒" in page.locator(".risk-banner").inner_text()
+              and page.locator(".risk-banner .risk-chip").count() >= 2
+              and ("2号离心泵" in page.locator(".risk-banner").inner_text() or "3号空压机" in page.locator(".risk-banner").inner_text()),
+              page.locator(".risk-banner").inner_text().replace("\n", " ")[:160] if page.locator(".risk-banner").count() else "no banner")
         shot(page, "02_workbench_admin")
         click_menu(page, "运营分析")
         page.wait_for_url("**/dashboard", timeout=15000)
@@ -723,6 +728,35 @@ def main():
         check("U65 处理预警后未处理数减 1，列表显示处理人与已处理状态", int(re.search(r"(\d+)", page.locator(".stat-card").first.inner_text()).group(1)) == open_before - 1
               and ("管理员" in handled_row_txt or "已处理" in handled_row_txt), handled_row_txt.replace("\n", " ")[:120])
         shot(page, "13b_alert_handled")
+        # ===== 设备风险预测与主动提醒面板 =====
+        risk_panel = page.locator(".panel.risk-panel")
+        risk_txt = risk_panel.inner_text() if risk_panel.count() else ""
+        risk_rows_first_table = risk_panel.locator(".el-table").first.locator(".el-table__body-wrapper tbody tr.el-table__row:visible").count() if risk_panel.count() else 0
+        check("U65b 预警中心展示设备风险预测面板、评分表与风险提醒记录",
+              risk_panel.count() == 1 and "设备风险预测与主动提醒" in risk_txt and "风险提醒记录" in risk_txt
+              and risk_rows_first_table >= 2 and "高风险" in risk_txt and "RK" in risk_txt
+              and ("2号离心泵" in risk_txt or "3号空压机" in risk_txt),
+              f"rows={risk_rows_first_table} txt={risk_txt.replace(chr(10), ' ')[:140]}")
+        risk_panel.locator("button", has_text="因子明细").first.click()
+        risk_dlg = page.locator(".el-dialog:visible").last
+        risk_dlg.wait_for(state="visible", timeout=5000)
+        dlg_txt = risk_dlg.inner_text()
+        dlg_factor_rows = risk_dlg.locator(".el-table__body-wrapper tbody tr.el-table__row").count()
+        check("U65c 风险因子明细弹窗展示 6 项评分因子与判断依据",
+              "设备风险因子明细" in dlg_txt and dlg_factor_rows == 6 and "指标逼近阈值" in dlg_txt
+              and "劣化趋势" in dlg_txt and "维保倒计时" in dlg_txt and "处置建议" in dlg_txt,
+              f"rows={dlg_factor_rows} txt={dlg_txt.replace(chr(10), ' ')[:140]}")
+        risk_dlg.locator("button", has_text="关闭").click()
+        page.wait_for_timeout(300)
+        risk_before = risk_panel.locator(".risk-kpi").nth(3).inner_text()
+        risk_panel.locator("button", has_text="立即扫描风险").click()
+        expect_toast(page, "风险扫描完成", timeout=15000)
+        page.wait_for_timeout(800)
+        risk_after = page.locator(".panel.risk-panel .risk-kpi").nth(3).inner_text()
+        check("U65d 点击「立即扫描风险」弹出扫描结果且待处理提醒数幂等不变",
+              "待处理风险提醒" in risk_before and re.search(r"\d+", risk_before).group(0) == re.search(r"\d+", risk_after).group(0)
+              and risk_rows_first_table >= 2, f"{risk_before.replace(chr(10), ' ')} -> {risk_after.replace(chr(10), ' ')}")
+        shot(page, "13c_risk_prediction")
         # 绩效统计
         click_menu(page, "绩效统计")
         page.wait_for_url("**/stats")

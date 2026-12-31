@@ -78,6 +78,13 @@ export const ignoreAlert = (id, note) => request.post(`/alerts/${id}/ignore`, { 
 export const getAlertRules = () => request.get('/alerts/rules')
 export const updateAlertRule = (id, data) => request.put(`/alerts/rules/${id}`, data)
 
+// ---- 设备风险预测与主动提醒 ----
+export const getRiskOverview = () => request.get('/risk/overview')
+export const evaluateRisk = () => request.post('/risk/evaluate')
+export const getRiskAlerts = (params) => request.get('/risk/alerts', { params })
+export const handleRiskAlert = (id, note) => request.post(`/risk/alerts/${id}/handle`, { note })
+export const ignoreRiskAlert = (id, note) => request.post(`/risk/alerts/${id}/ignore`, { note })
+
 // ---- 绩效统计与数据库备份 ----
 export const getPerformanceStats = () => request.get('/stats/performance')
 export const getBackups = () => request.get('/system/backups')

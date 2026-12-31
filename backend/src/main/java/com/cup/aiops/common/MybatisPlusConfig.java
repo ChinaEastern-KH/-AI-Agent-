@@ -20,7 +20,7 @@ public class MybatisPlusConfig {
             "sys_user", "device_category", "device", "spare_part", "device_metric",
             "work_order", "work_order_log", "work_order_part",
             "knowledge_doc", "knowledge_chunk", "ai_conversation", "ai_message",
-            "alert_rule", "alert_record", "work_order_collab", "knowledge_triple"
+            "alert_rule", "alert_record", "device_risk_alert", "work_order_collab", "knowledge_triple"
     );
 
     @Bean

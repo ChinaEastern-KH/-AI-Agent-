@@ -343,3 +343,27 @@ CREATE TABLE IF NOT EXISTS knowledge_triple (
   PRIMARY KEY (id),
   KEY idx_triple_tenant_fault (tenant_id, fault_name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='图谱三元组：故障-原因-维修方案（LLM 抽取）';
+
+CREATE TABLE IF NOT EXISTS device_risk_alert (
+  id           BIGINT       NOT NULL AUTO_INCREMENT,
+  tenant_id    BIGINT       NOT NULL DEFAULT 1,
+  risk_no      VARCHAR(40)  NOT NULL,
+  device_id    BIGINT       NOT NULL,
+  device_name  VARCHAR(100) NOT NULL,
+  risk_level   VARCHAR(16)  NOT NULL COMMENT '高风险/紧急',
+  risk_score   DECIMAL(6,2) NOT NULL,
+  risk_window  VARCHAR(40)  DEFAULT NULL,
+  factors_json TEXT         DEFAULT NULL,
+  summary      VARCHAR(500) DEFAULT NULL,
+  suggestion   VARCHAR(500) DEFAULT NULL,
+  status       VARCHAR(16)  NOT NULL DEFAULT '未处理' COMMENT '未处理/已处理/已忽略',
+  handled_by   BIGINT       DEFAULT NULL,
+  handler_name VARCHAR(64)  DEFAULT NULL,
+  handled_at   DATETIME     DEFAULT NULL,
+  handle_note  VARCHAR(255) DEFAULT NULL,
+  triggered_at DATETIME     NOT NULL,
+  created_at   DATETIME     DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_risk_tenant_device (tenant_id, device_id),
+  KEY idx_risk_tenant_status (tenant_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='设备潜在风险预测提醒';

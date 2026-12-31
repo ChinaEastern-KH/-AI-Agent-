@@ -34,6 +34,24 @@
       </div>
     </div>
 
+    <div v-if="riskSummary && (riskSummary.highOrCritical > 0 || riskSummary.openAlerts > 0)" class="risk-banner">
+      <div class="risk-banner-head">
+        <div class="risk-banner-title">
+          <span class="risk-pill">风险预测提醒</span>
+          <span>持续监控 {{ riskSummary.monitored || 0 }} 台设备，高风险/紧急 <b>{{ riskSummary.highOrCritical || 0 }}</b> 台，待处理风险提醒 <b>{{ riskSummary.openAlerts || 0 }}</b> 条</span>
+        </div>
+        <el-button link type="primary" @click="goRisk">查看风险预测 →</el-button>
+      </div>
+      <div class="risk-banner-list">
+        <div v-for="r in topRiskDevices" :key="r.deviceId" class="risk-chip" @click="goRisk">
+          <el-tag size="small" type="danger" :effect="r.riskLevel === '紧急' ? 'dark' : 'light'">{{ r.riskLevel }}</el-tag>
+          <b>{{ r.name }}</b>
+          <span class="risk-chip-score">{{ r.riskScore }} 分</span>
+          <span class="risk-chip-desc">{{ r.summary }}</span>
+        </div>
+      </div>
+    </div>
+
     <div class="wb-grid">
       <div class="todo-column">
         <div v-for="g in data.todoGroups || []" :key="g.key" class="panel todo-panel">
@@ -130,11 +148,20 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { getWorkbenchOverview } from '../api'
+import { useRouter } from 'vue-router'
+import { getWorkbenchOverview, getRiskOverview } from '../api'
 import { STATUS_TAG_TYPE, URGENCY_TAG_TYPE } from '../stores/user'
 
+const router = useRouter()
 const loading = ref(false)
 const data = reactive({})
+const riskData = reactive({ summary: {}, devices: [] })
+const riskSummary = computed(() => riskData.summary || {})
+const topRiskDevices = computed(() => (riskData.devices || []).filter((d) => Number(d.riskScore) >= 55).slice(0, 3))
+function goRisk() {
+  if (data.role === 'OPERATOR') router.push('/devices')
+  else router.push('/alerts')
+}
 
 const dutyList = computed(() => {
   switch (data.role) {
@@ -152,9 +179,16 @@ const dutyList = computed(() => {
 async function load() {
   loading.value = true
   try {
-    const res = await getWorkbenchOverview()
+    const [res, riskRes] = await Promise.all([
+      getWorkbenchOverview(),
+      getRiskOverview().catch(() => null)
+    ])
     Object.keys(data).forEach((k) => delete data[k])
     Object.assign(data, res || {})
+    if (riskRes) {
+      riskData.summary = riskRes.summary || {}
+      riskData.devices = riskRes.devices || []
+    }
   } finally {
     loading.value = false
   }
@@ -178,6 +212,17 @@ onMounted(load)
 .hero-actions { display: flex; align-items: center; gap: 12px; }
 .update-time { font-size: 12px; color: #ead7c6; }
 .hero-actions .el-button { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.4); color: #fff; }
+.risk-banner { background: #fff7f4; border: 1px solid #efc9c1; border-radius: 12px; padding: 12px 16px; }
+.risk-banner-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.risk-banner-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; color: #6b4a44; }
+.risk-banner-title b { color: #b32c22; font-size: 14px; }
+.risk-pill { font-size: 11.5px; font-weight: 700; color: #fff; background: #b32c22; padding: 3px 9px; border-radius: 999px; letter-spacing: 0.5px; }
+.risk-banner-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.risk-chip { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 6px 10px; background: #fff; border: 1px solid #f1dcd5; border-radius: 8px; font-size: 12.5px; }
+.risk-chip:hover { border-color: #e2aaa0; }
+.risk-chip b { white-space: nowrap; color: #2f2a24; }
+.risk-chip-score { color: #b32c22; font-weight: 700; white-space: nowrap; }
+.risk-chip-desc { color: #7a645e; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 
 .quick-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .quick-card {
