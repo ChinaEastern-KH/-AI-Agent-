@@ -9,11 +9,24 @@ function mapCitation(c) {
   }
 }
 
+function formatTrace(trace) {
+  return (trace || []).map((s) => ({
+    agent: s.agent || '',
+    action: s.action || '',
+    status: s.status || '',
+    summary: s.summary || '',
+    durationMs: s.duration_ms || 0
+  }))
+}
+
 function formatAnswer(res) {
   return {
     role: 'assistant',
     content: res.answer || '暂无回答',
-    citations: (res.citations || []).map(mapCitation)
+    citations: (res.citations || []).map(mapCitation),
+    steps: formatTrace(res.agent_trace),
+    orchestration: res.orchestration || null,
+    showTrace: false
   }
 }
 
@@ -82,6 +95,13 @@ Page({
 
   onDeviceChange(e) {
     this.setData({ deviceIndex: Number(e.detail.value) })
+  },
+
+  // 展开/收起本条回答的“诊断过程”（跨角色 Agent 协作步骤，不显示内部测试信息）
+  toggleTrace(e) {
+    const idx = Number(e.currentTarget.dataset.idx)
+    const key = `messages[${idx}].showTrace`
+    this.setData({ [key]: !this.data.messages[idx].showTrace })
   },
 
   tapSuggestion(e) {
@@ -170,8 +190,9 @@ Page({
         })
         this.scrollBottom()
       } catch (err) {
-        this.setData({ messages: this.data.messages.slice(0, streamIdx) })
-        wx.showToast({ title: '服务暂时不可用，请稍后重试', icon: 'none' })
+        // 弱网兜底：清掉未完成的占位消息，并把问题回填到输入框，避免用户重新输入
+        this.setData({ messages: this.data.messages.slice(0, streamIdx), question: this.data.question || text })
+        wx.showToast({ title: '网络不稳定，问题已保留，请稍后重试', icon: 'none' })
       }
     } finally {
       this.setData({ asking: false })

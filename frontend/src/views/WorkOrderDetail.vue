@@ -260,6 +260,19 @@
         <div class="muted" style="margin-bottom: 8px">
           模式：{{ aiResult.mode || '-' }} <span v-if="aiResult.cached">· 命中缓存</span>
           <span v-if="aiResult.duration_ms">· 耗时 {{ aiResult.duration_ms }} ms</span>
+          <span v-if="aiResult.orchestration?.fallback" style="color: #b0741f"> · 离线抽取式降级（知识库引用可追溯）</span>
+        </div>
+        <div v-if="(aiResult.agent_trace || []).length" class="ai-trace-box">
+          <div class="ai-trace-title">
+            Agent 协作链路
+            <span class="muted">{{ aiResult.orchestration?.summary || '任务规划 → 查询重写 → 路由 → 混合检索 → 生成 → 反思校验 → 输出审计' }}</span>
+          </div>
+          <div v-for="(s, i) in aiResult.agent_trace" :key="i" class="ai-trace-step">
+            <b>{{ i + 1 }}. {{ s.agent }}</b>
+            <span class="muted">{{ s.summary }}</span>
+            <em>{{ s.status }}<template v-if="s.duration_ms"> · {{ s.duration_ms }}ms</template></em>
+          </div>
+          <div v-if="aiResult.orchestration?.needs_human_review" class="muted" style="margin-top:4px;color:#b0741f">存在遗留校验问题，请结合人工复核后再执行维修操作。</div>
         </div>
         <div class="pre-wrap ai-answer">{{ aiResult.answer }}</div>
         <div v-if="(aiResult.citations || []).length" class="cite-list">
@@ -539,6 +552,14 @@ onMounted(load)
 .log-detail { margin-top: 4px; font-size: 12.5px; color: #6b5f54; line-height: 1.6; white-space: pre-wrap; }
 .part-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
 .ai-box { max-height: 60vh; overflow-y: auto; }
+.ai-trace-box { border: 1px solid #eadfd0; background: #fffdf9; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+.ai-trace-title { font-weight: 700; color: #5b141b; font-size: 13px; margin-bottom: 6px; display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+.ai-trace-title .muted { font-weight: 400; font-size: 11.5px; }
+.ai-trace-step { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; font-size: 12px; border-bottom: 1px dashed #f0e6d8; }
+.ai-trace-step:last-child { border-bottom: none; }
+.ai-trace-step b { flex: 0 0 150px; color: #3d342c; }
+.ai-trace-step .muted { flex: 1; }
+.ai-trace-step em { font-style: normal; color: #8a7b6b; white-space: nowrap; }
 .ai-answer { background: #faf7f2; border: 1px solid #eadfd0; border-radius: 10px; padding: 14px 16px; font-size: 13.5px; }
 .cite-list { margin-top: 14px; }
 .cite-title { font-weight: 700; margin-bottom: 6px; color: #5b141b; }

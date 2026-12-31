@@ -148,6 +148,14 @@ def health():
             "graph": get_graph().brief(),
             "asr": asr_status(),
             "lora": lora_status(embedder.dim),
+            "offline": {
+                "mode": "local-only" if settings.llm_local_only else "standard",
+                "llmLocalOnly": settings.llm_local_only,
+                "embeddingLocalFilesOnly": settings.embedding_local_files_only,
+                "asrLocalOnly": settings.asr_local_only,
+                "vectorBackend": store.name,
+                "cloudDependencies": [],
+            },
             "tenantId": current_tenant(),
         }
     except Exception as e:

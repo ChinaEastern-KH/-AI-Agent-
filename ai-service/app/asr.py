@@ -40,13 +40,16 @@ def _get_model():
 
             os.makedirs(settings.asr_model_dir, exist_ok=True)
             t0 = time.time()
-            _model = WhisperModel(
-                settings.asr_model,
+            model_kwargs = dict(
                 device="cpu",
                 compute_type="int8",
                 download_root=settings.asr_model_dir,
                 cpu_threads=max(2, min(8, (os.cpu_count() or 4))),
             )
+            # 离线/弱网：只读本地缓存，不联网下载权重（缺失时立即抛错，由接口返回 503 提示）
+            if getattr(settings, "asr_local_only", True):
+                model_kwargs["local_files_only"] = True
+            _model = WhisperModel(settings.asr_model, **model_kwargs)
             _engine_name = f"faster-whisper:{settings.asr_model}-int8"
             _load_error = None
             logger.info("ASR 模型加载完成：%s（%.1fs）", _engine_name, time.time() - t0)

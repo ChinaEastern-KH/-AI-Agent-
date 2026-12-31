@@ -51,8 +51,12 @@ class SentenceTransformerEmbedder:
     def __init__(self):
         from sentence_transformers import SentenceTransformer
 
-        logger.info("正在加载 Embedding 模型：%s", settings.embedding_model)
-        self.model = SentenceTransformer(settings.embedding_model, device=settings.embedding_device)
+        logger.info("正在加载 Embedding 模型：%s（local_files_only=%s）", settings.embedding_model, settings.embedding_local_files_only)
+        kwargs = {"device": settings.embedding_device}
+        # 离线/弱网：强制只从本地缓存加载，避免缓存缺失时卡在联网下载
+        if getattr(settings, "embedding_local_files_only", True):
+            kwargs["local_files_only"] = True
+        self.model = SentenceTransformer(settings.embedding_model, **kwargs)
         self.dim = int(self.model.get_sentence_embedding_dimension())
         self.name = f"sentence-transformers:{settings.embedding_model}({self.dim}d)"
         logger.info("Embedding 模型加载完成：%s", self.name)

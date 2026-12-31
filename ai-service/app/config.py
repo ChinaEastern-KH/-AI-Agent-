@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     embedding_model: str = "moka-ai/m3e-base"
     embedding_device: str = "cpu"
     embedding_dim: int = 384  # hashing 回退维度
+    # 离线/弱网：只从本地 HuggingFace 缓存加载，不访问外网；缓存缺失时自动回退哈希向量
+    embedding_local_files_only: bool = True
 
     # LLM（OpenAI 兼容，仅使用本机推理服务：llama.cpp :11434 / OpenVINO :11435）
     llm_api_key: str = "sk-local-llama"
@@ -67,6 +69,8 @@ class Settings(BaseSettings):
     asr_model: str = "base"  # tiny / base / small，模型缓存在 asr_model_dir
     asr_model_dir: str = str(BASE_DIR / "models" / "whisper")
     asr_language: str = "zh"
+    # 离线/弱网：只读取本地缓存，不联网下载 Whisper 权重（缓存缺失时接口快速失败并提示）
+    asr_local_only: bool = True
 
     # 嵌入空间 LoRA 低秩适配器（由 finetune/train_lora_embedding.py 训练产出，默认关闭）
     embedding_lora_enabled: bool = False

@@ -39,8 +39,22 @@ service.interceptors.response.use(
     }
     return res
   },
-  (error) => {
-    ElMessage.error(error?.response?.data?.message || error.message || '网络异常，请检查后端服务')
+  async (error) => {
+    const config = error.config || {}
+    const isNetwork = !error.response
+    const status = error.response?.status
+    const method = (config.method || 'get').toLowerCase()
+    // 弱网适配：仅对幂等 GET 在断网/网关超时场景下自动重试一次，避免重复提交工单
+    if ((isNetwork || [502, 503, 504].includes(status)) && method === 'get' && !config._retried) {
+      config._retried = true
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      return service(config)
+    }
+    const msg = error?.response?.data?.message || (
+      isNetwork ? '网络不可用或服务响应超时，请检查局域网连接后重试' : (error.message || '网络异常，请检查后端服务')
+    )
+    ElMessage.error(msg)
+    error.userMessage = msg
     return Promise.reject(error)
   }
 )

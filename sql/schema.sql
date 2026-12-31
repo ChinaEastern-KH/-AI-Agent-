@@ -219,6 +219,8 @@ CREATE TABLE ai_message (
   rewritten_query VARCHAR(500) DEFAULT NULL,
   route           VARCHAR(300) DEFAULT NULL,
   duration_ms     INT          DEFAULT NULL,
+  agent_trace     LONGTEXT     DEFAULT NULL COMMENT 'JSON Agent 协作轨迹（7 步状态机）',
+  orchestration   LONGTEXT     DEFAULT NULL COMMENT 'JSON 编排摘要（反思轮次/降级/人工复核）',
   created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY idx_msg_conv (conversation_id)

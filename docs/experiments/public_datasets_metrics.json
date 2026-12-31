@@ -1,0 +1,165 @@
+{
+  "ai4i2020": {
+    "datasetId": "UCI AI4I 2020 Predictive Maintenance",
+    "sourceUrl": "https://archive.ics.uci.edu/dataset/601/ai4i+2020+predictive+maintenance+dataset",
+    "license": "CC BY 4.0",
+    "dataFile": "ai-service/llm_finetune/data/external/ai4i2020/ai4i2020.csv",
+    "task": "二分类故障预测（Machine failure = TWF|HDF|PWF|OSF|RNF）",
+    "samples": 10000,
+    "positives": 339,
+    "positiveRate": 0.0339,
+    "features": [
+      "air_temp_K",
+      "process_temp_K",
+      "rot_speed_rpm",
+      "torque_Nm",
+      "tool_wear_min",
+      "type_L",
+      "type_M",
+      "type_H",
+      "power_est_W",
+      "temp_diff_K"
+    ],
+    "split": {
+      "method": "按类别分层随机 80/20 划分（seed=42）",
+      "trainSamples": 8000,
+      "testSamples": 2000,
+      "trainPositives": 271,
+      "testPositives": 68
+    },
+    "models": {
+      "logistic_regression": {
+        "accuracy": 0.835,
+        "precision": 0.1553,
+        "recall": 0.8676,
+        "f1": 0.2634,
+        "rocAuc": 0.9263,
+        "prAuc": 0.5061,
+        "confusionMatrix": {
+          "tn": 1611,
+          "fp": 321,
+          "fn": 9,
+          "tp": 59
+        },
+        "trainTimeMs": 33
+      },
+      "random_forest": {
+        "accuracy": 0.99,
+        "precision": 0.9286,
+        "recall": 0.7647,
+        "f1": 0.8387,
+        "rocAuc": 0.9718,
+        "prAuc": 0.872,
+        "confusionMatrix": {
+          "tn": 1928,
+          "fp": 4,
+          "fn": 16,
+          "tp": 52
+        },
+        "trainTimeMs": 843
+      },
+      "rule_threshold_baseline": {
+        "accuracy": 0.9535,
+        "precision": 0.4074,
+        "recall": 0.8088,
+        "f1": 0.5419,
+        "rocAuc": 0.8731,
+        "prAuc": 0.2757,
+        "confusionMatrix": {
+          "tn": 1852,
+          "fp": 80,
+          "fn": 13,
+          "tp": 55
+        }
+      }
+    },
+    "bestModel": "random_forest",
+    "runAt": "2026-12-31 21:17:30",
+    "note": "公开真实产线数据集；仅用于离线算法验证，不替换系统 12 维运行时模型（两者特征口径不同）。"
+  },
+  "cmapss_fd001": {
+    "datasetId": "NASA C-MAPSS Turbofan Engine Degradation Simulation (FD001)",
+    "sourceUrl": "https://data.nasa.gov/dataset/C-MAPSS-Turbofan-Engine-Degradation-Simulation-Data-/",
+    "mirrorUrl": "https://github.com/edwardzjl/CMAPSSData",
+    "license": "NASA Open Data（公开基准数据；引用时注明 NASA PCoE）",
+    "dataFiles": "ai-service/llm_finetune/data/external/cmapss/",
+    "task": "剩余使用寿命 RUL 回归（训练标签截断 125 周期，测试集按官方 RUL_FD001 评估）",
+    "trainTrajectories": 100,
+    "testTrajectories": 100,
+    "windowCycles": 30,
+    "maxRulCap": 125,
+    "validSensors": [
+      "s2",
+      "s3",
+      "s4",
+      "s6",
+      "s7",
+      "s8",
+      "s9",
+      "s11",
+      "s12",
+      "s13",
+      "s14",
+      "s15",
+      "s17",
+      "s20",
+      "s21"
+    ],
+    "featureCount": 60,
+    "trainWindows": 17731,
+    "trainSplit": {
+      "trainWindows": 14241,
+      "valWindows": 3490,
+      "note": "按发动机编号分组，验证集 20 台、训练集 80 台"
+    },
+    "testSamples": 100,
+    "testRulRange": {
+      "min": 7.0,
+      "max": 145.0,
+      "mean": 75.52
+    },
+    "models": {
+      "ridge_baseline": {
+        "mae": 12.85,
+        "rmse": 16.326,
+        "r2": 0.8457,
+        "within10": 0.54,
+        "within15": 0.67,
+        "within20": 0.8,
+        "meanBias": 0.678,
+        "valMae": 11.849,
+        "valRmse": 14.636,
+        "trainTimeMs": 27,
+        "risk30Precision": 1.0,
+        "risk30Recall": 0.6,
+        "risk30F1": 0.75,
+        "risk30Auc": 1.0
+      },
+      "random_forest": {
+        "mae": 10.163,
+        "rmse": 13.786,
+        "r2": 0.8899,
+        "within10": 0.61,
+        "within15": 0.75,
+        "within20": 0.83,
+        "meanBias": 1.042,
+        "valMae": 8.981,
+        "valRmse": 12.584,
+        "trainTimeMs": 8561,
+        "risk30Precision": 0.9524,
+        "risk30Recall": 0.8,
+        "risk30F1": 0.8696,
+        "risk30Auc": 0.9936
+      }
+    },
+    "bestModel": "random_forest",
+    "runAt": "2026-12-31 21:17:39",
+    "note": "公开退化仿真基准（非真实航发试车数据），用于 RUL 回归算法对比；与系统 Java 侧 12 维规则特征模型独立。"
+  },
+  "meta": {
+    "script": "scripts/experiment_public_datasets.py",
+    "seed": 42,
+    "offline": true,
+    "generatedAt": "2026-12-31 21:17:39"
+  }
+}

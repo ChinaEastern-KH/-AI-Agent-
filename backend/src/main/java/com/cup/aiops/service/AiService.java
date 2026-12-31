@@ -138,6 +138,14 @@ public class AiService {
         } catch (Exception e) {
             assistant.setCitations("[]");
         }
+        try {
+            Object trace = aiResp.get("agent_trace");
+            if (trace != null) assistant.setAgentTrace(objectMapper.writeValueAsString(trace));
+            Object orchestration = aiResp.get("orchestration");
+            if (orchestration != null) assistant.setOrchestration(objectMapper.writeValueAsString(orchestration));
+        } catch (Exception e) {
+            log.warn("Agent 轨迹序列化失败（不影响消息落库）：{}", e.getMessage());
+        }
         assistant.setRewrittenQuery(rewritten);
         assistant.setRoute(routeStr);
         assistant.setDurationMs(duration);
@@ -330,6 +338,18 @@ public class AiService {
             item.put("rewrittenQuery", m.getRewrittenQuery());
             item.put("route", m.getRoute());
             item.put("durationMs", m.getDurationMs());
+            try {
+                item.put("agentTrace", m.getAgentTrace() == null ? List.of()
+                        : objectMapper.readValue(m.getAgentTrace(), new TypeReference<List<Map<String, Object>>>() {}));
+            } catch (Exception e) {
+                item.put("agentTrace", List.of());
+            }
+            try {
+                item.put("orchestration", m.getOrchestration() == null ? null
+                        : objectMapper.readValue(m.getOrchestration(), new TypeReference<Map<String, Object>>() {}));
+            } catch (Exception e) {
+                item.put("orchestration", null);
+            }
             item.put("createdAt", m.getCreatedAt());
             result.add(item);
         }

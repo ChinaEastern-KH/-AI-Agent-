@@ -302,6 +302,13 @@
             <template #default="{ row }">{{ row.mean }} / {{ row.scale }}</template>
           </el-table-column>
         </el-table>
+        <div v-if="modelCard.publicExperiments" class="p1-compare" style="margin-top:10px">
+          <b>公开数据集离线实验（独立验证）：</b>
+          AI4I 2020 随机森林 F1 {{ fmtMetric(modelCard.publicExperiments.ai4i2020?.models?.random_forest?.f1) }}、ROC-AUC {{ fmtMetric(modelCard.publicExperiments.ai4i2020?.models?.random_forest?.rocAuc) }}
+          （规则阈值基线 F1 {{ fmtMetric(modelCard.publicExperiments.ai4i2020?.models?.rule_threshold_baseline?.f1) }}，{{ modelCard.publicExperiments.ai4i2020?.samples }} 条样本）；
+          C-MAPSS FD001 随机森林 RUL MAE {{ modelCard.publicExperiments.cmapss_fd001?.models?.random_forest?.mae ?? '—' }} 周期、RMSE {{ modelCard.publicExperiments.cmapss_fd001?.models?.random_forest?.rmse ?? '—' }} 周期、±15 周期命中率 {{ fmtPct(modelCard.publicExperiments.cmapss_fd001?.models?.random_forest?.within15) }}。
+          <span class="muted">数据源：UCI AI4I 2020（CC BY 4.0）、NASA C-MAPSS FD001；特征口径与运行时 12 维模型不同，不替换主模型。</span>
+        </div>
       </div>
 
       <div class="p1-grid">
@@ -411,6 +418,7 @@
       </template>
       <template #footer>
         <el-button @click="riskDialogVisible = false">关闭</el-button>
+        <el-button type="primary" @click="goAiRisk(riskDetail)">AI 解读此风险</el-button>
       </template>
     </el-dialog>
 
@@ -570,6 +578,13 @@ function riskTagType(level) {
 function openRiskDetail(row) {
   riskDetail.value = row
   riskDialogVisible.value = true
+}
+// 业务→AI 诊断衔接：把风险评分/数据质量/处置建议作为上下文带入 AI 诊断页（显示完整 Agent 协作链路）
+function goAiRisk(row) {
+  if (!row) return
+  const q = `设备${row.name || ''}（编号 ${row.deviceNo || ''}）当前风险评分 ${row.riskScore ?? '—'} 分（${row.riskLevel || '—'}），主要依据：${row.summary || '无'}；处置建议：${row.suggestion || '无'}。请结合该设备实时运行参数与知识库，给出可能故障原因、排查步骤、维修建议和安全提示。`
+  riskDialogVisible.value = false
+  router.push({ path: '/ai', query: { deviceId: row.id || row.deviceId || '', q } })
 }
 
 async function loadRisk() {

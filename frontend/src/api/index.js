@@ -99,47 +99,61 @@ export const createBackupNow = () => request.post('/system/backup', {}, { timeou
 // ---- AI 流式问答（SSE，打字机效果） ----
 export async function askAiStream(data, handlers = {}) {
   const token = localStorage.getItem('aiops_token') || ''
-  const resp = await fetch('/api/ai/ask/stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(data)
-  })
-  const ct = resp.headers.get('content-type') || ''
-  if (!resp.ok || !ct.includes('text/event-stream') || !resp.body) {
-    let msg = `流式请求失败（HTTP ${resp.status}）`
-    try {
-      const j = await resp.json()
-      if (j.message) msg = j.message
-    } catch (e) { /* ignore */ }
-    throw new Error(msg)
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 240000)
+  let resp
+  try {
+    resp = await fetch('/api/ai/ask/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(data),
+      signal: ctrl.signal
+    })
+  } catch (e) {
+    clearTimeout(timer)
+    if (e.name === 'AbortError') throw new Error('流式请求超时')
+    throw e
   }
-  const reader = resp.body.getReader()
-  const decoder = new TextDecoder('utf-8')
-  let buffer = ''
-  const handleBlock = (block) => {
-    const lines = block.split(/\r?\n/).filter((l) => l.startsWith('data:'))
-    if (!lines.length) return
-    const raw = lines.map((l) => l.slice(5).trimStart()).join('\n')
-    let ev
-    try {
-      ev = JSON.parse(raw)
-    } catch (e) { return }
-    if (handlers.onEvent) handlers.onEvent(ev)
-  }
-  while (true) {
-    const { value, done } = await reader.read()
-    if (value) {
-      buffer += decoder.decode(value, { stream: true })
-      buffer = buffer.replace(/\r\n/g, '\n')
-      const parts = buffer.split('\n\n')
-      buffer = parts.pop() || ''
-      parts.forEach(handleBlock)
+  try {
+    const ct = resp.headers.get('content-type') || ''
+    if (!resp.ok || !ct.includes('text/event-stream') || !resp.body) {
+      let msg = `流式请求失败（HTTP ${resp.status}）`
+      try {
+        const j = await resp.json()
+        if (j.message) msg = j.message
+      } catch (e) { /* ignore */ }
+      throw new Error(msg)
     }
-    if (done) {
-      buffer += decoder.decode()
-      if (buffer.trim()) handleBlock(buffer)
-      break
+    const reader = resp.body.getReader()
+    const decoder = new TextDecoder('utf-8')
+    let buffer = ''
+    const handleBlock = (block) => {
+      const lines = block.split(/\r?\n/).filter((l) => l.startsWith('data:'))
+      if (!lines.length) return
+      const raw = lines.map((l) => l.slice(5).trimStart()).join('\n')
+      let ev
+      try {
+        ev = JSON.parse(raw)
+      } catch (e) { return }
+      if (handlers.onEvent) handlers.onEvent(ev)
     }
+    while (true) {
+      const { value, done } = await reader.read()
+      if (value) {
+        buffer += decoder.decode(value, { stream: true })
+        buffer = buffer.replace(/\r\n/g, '\n')
+        const parts = buffer.split('\n\n')
+        buffer = parts.pop() || ''
+        parts.forEach(handleBlock)
+      }
+      if (done) {
+        buffer += decoder.decode()
+        if (buffer.trim()) handleBlock(buffer)
+        break
+      }
+    }
+  } finally {
+    clearTimeout(timer)
   }
 }
 

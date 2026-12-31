@@ -205,6 +205,9 @@ public class SchemaUpgradeRunner implements ApplicationRunner {
                     + "KEY idx_feedback_tenant_device (tenant_id, device_id),"
                     + "KEY idx_feedback_tenant_alert (tenant_id, alert_id)"
                     + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='风险提醒处置反馈（误报反馈闭环）'");
+            // 2026-12-31：Agent 协作轨迹随对话消息持久化，重新打开历史会话仍能回看多 Agent 编排过程
+            ensureColumn("ai_message", "agent_trace", "LONGTEXT DEFAULT NULL COMMENT 'JSON Agent 协作轨迹（7 步状态机）' AFTER duration_ms");
+            ensureColumn("ai_message", "orchestration", "LONGTEXT DEFAULT NULL COMMENT 'JSON 编排摘要（反思轮次/降级/人工复核）' AFTER agent_trace");
 
             // ---------- 预警规则种子（按租户默认 1；新租户由 TenantService 复制） ----------
             jdbcTemplate.update("INSERT IGNORE INTO alert_rule (tenant_id, rule_code, rule_name, rule_type, metric_key, operator, warn_value, crit_value, unit, enabled, description) VALUES "

@@ -35,7 +35,7 @@
             <template v-else> · 图谱：未连接（已降级）</template>
           </span>
         </div>
-        <el-tag :type="status?.healthy ? 'success' : 'danger'" size="small">{{ status?.healthy ? 'AI 在线' : 'AI 离线' }}</el-tag>
+        <el-tag :type="status?.healthy ? 'success' : 'danger'" size="small">{{ status?.healthy ? 'AI 在线 · 本地推理' : 'AI 服务离线' }}</el-tag>
       </div>
 
       <div class="chat-body" ref="chatBody">
@@ -219,7 +219,10 @@ async function openConv(id) {
       role: m.role,
       content: m.content,
       citations: m.citations,
-      meta: m.role === 'assistant' ? { rewritten: m.rewrittenQuery, route: m.route, durationMs: m.durationMs } : null
+      meta: m.role === 'assistant' ? {
+        rewritten: m.rewrittenQuery, route: m.route, durationMs: m.durationMs,
+        trace: m.agentTrace || [], orchestration: m.orchestration || null
+      } : null
     }))
     scrollBottom()
   } catch (e) { /* ignore */ }
@@ -343,7 +346,7 @@ async function ask(preset) {
     currentConvId.value = res.conversationId
     loadConversations()
   } catch (e) {
-    ElMessage.error('AI 诊断失败，请确认 Python AI 服务已启动')
+    ElMessage.error('AI 诊断暂不可用：网络不稳定或本地 AI 服务未响应，请稍后重试（工单、台账等业务功能不受影响）')
     messages.value.pop()
   } finally {
     asking.value = false

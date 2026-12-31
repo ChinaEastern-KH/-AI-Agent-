@@ -19,5 +19,7 @@ public class AiMessage {
     private String rewrittenQuery;
     private String route;
     private Integer durationMs;
+    private String agentTrace;
+    private String orchestration;
     private LocalDateTime createdAt;
 }

@@ -32,6 +32,20 @@
       <view class="msg-content">
         <view class="msg-bubble">
           <text class="msg-text" user-select>{{item.content}}</text>
+          <view wx:if="{{item.steps.length}}" class="trace-box">
+            <view class="trace-toggle" data-idx="{{index}}" bindtap="toggleTrace">
+              <text class="trace-toggle-label">诊断过程</text>
+              <text class="trace-toggle-sub">{{item.steps.length}} 步</text>
+              <text class="trace-toggle-arrow">{{item.showTrace ? '收起 ▴' : '展开 ▾'}}</text>
+            </view>
+            <view wx:if="{{item.showTrace}}" class="trace-steps">
+              <view class="trace-step" wx:for="{{item.steps}}" wx:for-item="s" wx:for-index="si" wx:key="si">
+                <text class="trace-agent">{{si + 1}}. {{s.agent}}</text>
+                <text class="trace-summary">{{s.summary}}</text>
+              </view>
+              <view wx:if="{{item.orchestration && item.orchestration.fallback}}" class="trace-note">当前为本地抽取式降级回答，引用来源仍可追溯。</view>
+            </view>
+          </view>
           <view wx:if="{{item.citations.length}}" class="cites">
             <view class="cites-title">参考依据</view>
             <view class="cite" wx:for="{{item.citations}}" wx:for-item="c" wx:for-index="ci">

@@ -27,6 +27,7 @@ public class RiskMlService {
 
     private final ObjectMapper objectMapper;
     private Map<String, Object> artifact;
+    private Map<String, Object> publicExperiments;
     private List<Map<String, Object>> featureMeta;
     private double[] means;
     private double[] scales;
@@ -53,6 +54,14 @@ public class RiskMlService {
         } catch (Exception e) {
             this.loaded = false;
             log.warn("P1 故障预测/RUL 模型加载失败（不影响规则评分）：{}", e.getMessage());
+        }
+        // 公开数据集离线实验（UCI AI4I 2020 / NASA C-MAPSS FD001），随 jar 打包供模型卡展示
+        try (InputStream in = new ClassPathResource("models/public_dataset_metrics.json").getInputStream()) {
+            this.publicExperiments = objectMapper.readValue(in, Map.class);
+            log.info("公开数据集实验结果已加载：AI4I 2020 + C-MAPSS FD001");
+        } catch (Exception e) {
+            this.publicExperiments = null;
+            log.warn("公开数据集实验结果加载失败（不影响评分）：{}", e.getMessage());
         }
     }
 
@@ -104,8 +113,11 @@ public class RiskMlService {
         runtime.put("loaded", loaded);
         runtime.put("featureCount", featureMeta == null ? 0 : featureMeta.size());
         runtime.put("inferenceMode", "Java 进程内标准库推理（无外部云服务）");
-        runtime.put("note", "模型指标来自半合成物理仿真测试集；规则评分仍为主告警依据，ML 概率与 RUL 作为辅助预测。");
+        runtime.put("note", "12 维运行时模型指标来自半合成物理仿真测试集；另附 UCI AI4I 2020 与 NASA C-MAPSS 公开数据集独立实验（publicExperiments），特征口径不同、不替换主模型。规则评分仍为主告警依据，ML 概率与 RUL 作为辅助预测。");
         out.put("runtime", runtime);
+        if (publicExperiments != null) {
+            out.put("publicExperiments", publicExperiments);
+        }
         return out;
     }
 

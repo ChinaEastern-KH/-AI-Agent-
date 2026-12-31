@@ -13,37 +13,49 @@ function toLogin() {
 }
 
 function request(options) {
+  const method = (options.method || 'GET').toUpperCase()
+  // 弱网适配：GET 请求失败时自动重试一次；POST/PUT/DELETE 不重试，避免重复提交工单
+  const maxRetries = options.retries != null ? options.retries : (method === 'GET' ? 1 : 0)
+  let attempt = 0
   return new Promise((resolve, reject) => {
-    const token = getToken()
-    wx.request({
-      url: getBaseUrl() + options.url,
-      method: options.method || 'GET',
-      data: options.data || {},
-      timeout: options.timeout || 90000,
-      header: Object.assign(
-        { 'Content-Type': 'application/json' },
-        token ? { Authorization: 'Bearer ' + token } : {}
-      ),
-      success(res) {
-        const body = res.data
-        if (res.statusCode === 200 && body && body.code === 200) {
-          resolve(body.data)
-          return
+    const send = () => {
+      const token = getToken()
+      wx.request({
+        url: getBaseUrl() + options.url,
+        method,
+        data: options.data || {},
+        timeout: options.timeout || 90000,
+        header: Object.assign(
+          { 'Content-Type': 'application/json' },
+          token ? { Authorization: 'Bearer ' + token } : {}
+        ),
+        success(res) {
+          const body = res.data
+          if (res.statusCode === 200 && body && body.code === 200) {
+            resolve(body.data)
+            return
+          }
+          if (body && body.code === 401) {
+            wx.showToast({ title: '登录已过期，请重新登录', icon: 'none' })
+            toLogin()
+            reject(body)
+            return
+          }
+          wx.showToast({ title: (body && body.message) || '请求失败', icon: 'none' })
+          reject(body || res)
+        },
+        fail(err) {
+          if (attempt < maxRetries) {
+            attempt += 1
+            setTimeout(send, 500 * attempt)
+            return
+          }
+          wx.showToast({ title: '网络不稳定，请检查局域网连接', icon: 'none' })
+          reject(err)
         }
-        if (body && body.code === 401) {
-          wx.showToast({ title: '登录已过期，请重新登录', icon: 'none' })
-          toLogin()
-          reject(body)
-          return
-        }
-        wx.showToast({ title: (body && body.message) || '请求失败', icon: 'none' })
-        reject(body || res)
-      },
-      fail(err) {
-        wx.showToast({ title: '网络连接异常，请稍后重试', icon: 'none' })
-        reject(err)
-      }
-    })
+      })
+    }
+    send()
   })
 }
 
