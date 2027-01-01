@@ -5,6 +5,7 @@
 > **2026-12-29 状态：已在 RTX 4070 Laptop（8GB）上端到端实跑完成**（训练 30 分 42 秒 / 152 步，无 OOM；合并 5896.9MB → F16 5892.1MB → Q4_K_M 1840.5MB；llama-server 本地部署成功；`tuned3b` 20/20 题成功，要点命中 45.6%、四段 4.0/4、正文内联引用 20/20、边界拒答 2/2、平均 32.37 s/题，详见 `docs/13` 第 6 节）。
 > **2026-12-30 续训**：追加 164 条工厂开源数据 → 493 条（3 epochs / 168 步），双后端复评见 `docs/13` §10（边界拒答回归 0/2）。
 > **2026-12-31 全本地化 + r3 拒答补训脚本**：`ai-service` 运行配置只连本机推理服务（`LLM_LOCAL_ONLY=true`，非本机地址直接拒绝并回退抽取式），云端 DeepSeek 仅保留为历史对比数据；新增 `build_refusal_samples.py`（493→558 条，追加 65 条拒答）与 r3 流程脚本 `14_train_refusal_r3.ps1` / `15_activate_r3_reeval.ps1`（**已在 RTX 4070 Laptop 上完成训练/导出/双后端复评，见 §11**）。
+> **2027-01-02 v2 数据与评测升级（已生成资产，尚未用 data_v2 重训）**：新增 `build_qa_v2.py`（test 68 / dev 36 题，冻结 test）、`build_sft_dataset_v2.py`（`data_v2/` 1002 条，含 251 条 25% 抽检清单）与 `scripts/eval_v2.py`（要点级评分 + bootstrap CI + selftest）；完整说明见 §12 与 `docs/25-v2独立评测集与平衡SFT数据集说明.md`。
 
 > 注意区分：`ai-service/finetune/` 与 `models/lora_adapter*.npz` 是 **Embedding 向量模型** 的 LoRA 适配器；本目录是 **生成式大模型 LLM** 的 SFT/QLoRA，两者不是同一件事。
 
@@ -17,8 +18,12 @@ ai-service/llm_finetune/
 ├── README.md                         # 本操作手册
 ├── build_sft_dataset.py              # 数据集构造 v1（LLM 合成 / 规则构造 双模式，329 条）
 ├── build_refusal_samples.py          # r3 拒答补训数据：在 data/ 493 条上追加 65 条拒答 → data_r3/ 558 条
+├── build_qa_v2.py                     # v2 独立评测集：test 68 题（冻结）+ dev 36 题 → eval/qa_test_v2.json / qa_dev_v2.json
+├── build_sft_dataset_v2.py            # v2 平衡去模板化 SFT 数据构造：1002 条（train 902 / val 100）→ data_v2/
 ├── data/                             # v2 数据集 493 条（含工厂开源 164 条，随仓库提交）
 ├── data_r3/                          # r3 拒答补训数据集 558 条（train 504 / val 54）
+├── data_v2/                          # 2027-01-02 v2 平衡数据集 1002 条 + 统计 + preview + 25% 抽检 CSV
+├── eval/                             # 旧 20 题 .runtime 外的新评测资产：qa_test_v2.json（冻结）/ qa_dev_v2.json
 ├── configs/
 │   ├── qwen3b_qlora_4070.yaml        # v1/v2 4bit QLoRA 训练配置（4070 Laptop 8GB）
 │   ├── qwen3b_export.yaml            # v1/v2 LoRA 合并导出配置
@@ -322,3 +327,13 @@ powershell -ExecutionPolicy Bypass -File scripts\15_activate_r3_reeval.ps1
 - **激活与复评**（`15_activate_r3_reeval.ps1`）：先停 11434/11435 再归档 r2 线上权重（`models\archive_r2_<时间戳>\` + `manifest.json`），复制 r3 为线上文件名，启动 llama（8 线程）与 OpenVINO（8 线程），再调用 `13_reeval_both_backends.ps1` 得到 tuned3b/ov3b 结果；回退时把归档目录里的 `aiops-qwen3b-q4_k_m.gguf` 与 `aiops-qwen3b-ov-int4` 移回 `models\` 并重启两个服务即可。**实跑修正**：14 脚本原 `(Join-Path $convertPy)` 缺 ChildPath 已修；15 脚本同步调用 `powershell.exe -File 05/09` 在 pwsh 管道下会挂起，已改为 detached `Start-Process` + 轮询 `/health`。
 - **实跑结果（2026-12-31）**：数据 558 条；训练 2 epochs / 126 步 / **4022.2 s（67.0 分钟）**，train_loss 0.08777，eval_loss 0.05443→**0.03083**（best checkpoint-126）；合并 5896.9MB → F16 5892.1MB → Q4_K_M 1840.5MB → OV int4 1694.4MB；r2 归档 `models\archive_r2_20261230_2344`。20 题双后端：**tuned3b r3** 要点 45.6%（7/18）、四段 4.0/4、内联 20/20（4.65）、边界关键词 **1/2**、35.96s、255 字；**ov3b r3** 要点 **69.6%（11/18）**、四段 3.7/4、内联 20/20（4.65）、边界 **1/2**、134.95s、884 字（均 20/20 成功）。如实结论：拒答由 0/2 升到 1/2（B02 明确、B01 llama 软拒答/OV 未声明）；OV 事实要点 +4 题全要点，但 llama 9/18→7/18 回退、OV 耗时与字数上升；详见 `docs/13` §10.6、`docs/14` §7。
 - **全本地化**：`ai-service/.env` 与 `.env.example` 默认均为本机 llama（`127.0.0.1:11434/v1`），新增 `LLM_LOCAL_ONLY=true`——`app/llm.py` 检测到非本机地址（127.0.0.1 / localhost / ::1 之外）会拒绝并回退 `extractive-fallback`；含云端 Key 的旧备份 `.env.bak_before_local` 已删除；`07_switch_env_back.ps1` 改为兼容别名（等价 11）。
+
+---
+
+## 12. v2 独立评测集、平衡 SFT 数据集与评分升级（2027-01-02 已生成，待重训）
+
+详细说明与局限见 `docs/25-v2独立评测集与平衡SFT数据集说明.md`；`docs/13` §11 有摘要。要点：
+
+- **QA**：`eval/qa_test_v2.json` = 68 题（answer 56 / partial 4 / reject 8；13 个抗过度拒答探针，`frozen: true`），`eval/qa_dev_v2.json` = 36 题（28 / 2 / 6，非冻结）。每题带 `gold_doc_ids`、`gold_points`（`id/desc/mode/terms`）、`required_sections`、`citation_required`、`expected_behavior`、`challenge`、`min_point_ratio`。
+- **SFT**：`data_v2/` 共 **1002 条**（train 902 / val 100），`fault_diag` 395 + `manual_fact` 85 + `maintenance` 27 + `case_reuse` 84 + `work_order` 80 + `multi_hop` 67 + `boundary` 71 + 外部 193（CFDK 90 / FSIQ 63 / AI4I 40）。粗粒度配比：事实/故障 50.6%、案例/工单 16.4%、多跳 6.7%、边界/部分 7.1%、外部 19.3%；答案去重率 94.3%；与 124 道评测题最大相似度 0.5476（阈值 0.55）；`audit_sample_25pct.csv` 251 条待人工抽检。
+- **评分**：`scripts/eval_v2.py gen/score/selftest`，支持数字/备件号边界、逐要点覆盖、四段顺序、行内引用、标准文档命中、过度拒答探针、bootstrap 95% CI；自测 `ALL PASS`。当前 r3 权重跑 dev 36 题基线：strict 16.67%（6/36，95% CI 5.56%~30.56%）、behavior 19.44%、覆盖均值 0.3889（`.runtime/eval_v2_gen_dev_tuned3b_r3.json` / `eval_v2_score_dev_tuned3b_r3.json/.md`）。正式 test 集留待用 `data_v2/` 重训并部署后一次性运行。

@@ -1,0 +1,3119 @@
+{
+  "version": "2.0",
+  "suite": "test",
+  "frozen": true,
+  "frozenAt": "2027-01-02",
+  "description": "v2 运维问答评测集：answer=可答；partial=知识库只能给部分信息/无实时数据；reject=知识库未记载或域外。",
+  "scoringHints": {
+    "refusalTerms": [
+      "未记载",
+      "未提及",
+      "没有记载",
+      "无法依据",
+      "资料不足",
+      "没有相关",
+      "无法判断",
+      "无法回答",
+      "未提供",
+      "未收录",
+      "不包含",
+      "未说明",
+      "查不到",
+      "无法确认",
+      "无法读取",
+      "没有实时",
+      "需查阅",
+      "请核对",
+      "需要补充"
+    ],
+    "forbidOverRefusalOnAnswer": true,
+    "bootstrapResamples": 5000,
+    "bootstrapSeed": 42
+  },
+  "counts": {
+    "total": 68,
+    "categories": {
+      "参数查询": 10,
+      "故障排查": 18,
+      "案例复用": 8,
+      "制度流程": 10,
+      "综合跨文档": 10,
+      "边界题": 8,
+      "部分信息": 4
+    },
+    "behaviors": {
+      "answer": 56,
+      "reject": 8,
+      "partial": 4
+    },
+    "overRefusalProbes": 13
+  },
+  "questions": [
+    {
+      "id": "T001",
+      "category": "参数查询",
+      "question": "GA160 的变频器品牌和固件版本手册里没写，那它的正常排气温度范围和报警停机温度是多少？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        1
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "正常运行排气温度 75～95℃",
+          "mode": "all",
+          "terms": [
+            "75",
+            "95"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "最高不超过 105℃（超过报警停机）",
+          "mode": "all",
+          "terms": [
+            "105"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "资料缺失为干扰项，核心参数必须回答；旧题 E01 同事实但问法独立。",
+      "challenge": [
+        "over_refusal_probe"
+      ]
+    },
+    {
+      "id": "T002",
+      "category": "参数查询",
+      "question": "GA160 油气分离器滤芯的采购价格资料里没有，但油气分离器压差不能超过多少、对应哪个备件编号？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        1
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "油气分离器压差不超过 0.1 MPa",
+          "mode": "all",
+          "terms": [
+            "0.1",
+            "mpa"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "油气分离器滤芯备件号 SP-002",
+          "mode": "all",
+          "terms": [
+            "SP-002"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "",
+      "challenge": [
+        "over_refusal_probe"
+      ]
+    },
+    {
+      "id": "T003",
+      "category": "参数查询",
+      "question": "GA160 的出厂编号我暂时找不到，先告诉我振动烈度上限和电机电流上限分别是多少？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        1
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "振动烈度不超过 4.5 mm/s",
+          "mode": "all",
+          "terms": [
+            "4.5",
+            "mm/s"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "电机电流不超过额定值的 105%",
+          "mode": "all",
+          "terms": [
+            "105%"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "",
+      "challenge": [
+        "over_refusal_probe"
+      ]
+    },
+    {
+      "id": "T004",
+      "category": "参数查询",
+      "question": "CK6150 开机前气压应保持在什么范围？运行中主轴负载百分比不能超过多少？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        2
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "气压 0.5～0.7 MPa",
+          "mode": "all",
+          "terms": [
+            "0.5",
+            "0.7",
+            "mpa"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "主轴负载不超过 85%",
+          "mode": "all",
+          "terms": [
+            "85%"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T005",
+      "category": "参数查询",
+      "question": "手册没给主轴电机的生产厂家和出厂编号，那主轴径向跳动超过多少必须维修主轴？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        2
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "主轴径向跳动超过 0.01 mm 需维修主轴",
+          "mode": "all",
+          "terms": [
+            "0.01",
+            "mm"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "",
+      "challenge": [
+        "over_refusal_probe"
+      ]
+    },
+    {
+      "id": "T006",
+      "category": "参数查询",
+      "question": "IS100-80-160 离心泵的轴承温度上限（含环境温度 40℃ 时）和振动烈度上限是多少？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        3
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "轴承温度不超过 75℃",
+          "mode": "all",
+          "terms": [
+            "75"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "环境温度 40℃ 时不超过 80℃",
+          "mode": "all",
+          "terms": [
+            "80",
+            "40"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "振动烈度不超过 4.5 mm/s",
+          "mode": "all",
+          "terms": [
+            "4.5",
+            "mm/s"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T007",
+      "category": "参数查询",
+      "question": "采购单价和供应商电话先不管，离心泵机械密封滴漏量每分钟最多多少滴、出口压力应稳定在什么范围？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        3
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "机械密封滴漏量每分钟不超过 3 滴",
+          "mode": "all",
+          "terms": [
+            "3",
+            "滴"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "出口压力稳定在 0.25～0.35 MPa",
+          "mode": "all",
+          "terms": [
+            "0.25",
+            "0.35",
+            "mpa"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "",
+      "challenge": [
+        "over_refusal_probe"
+      ]
+    },
+    {
+      "id": "T008",
+      "category": "参数查询",
+      "question": "年度预算表不在手边，TD75 B800 的带宽、带速和减速机温度上限分别是多少？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        4
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "带宽 800 mm",
+          "mode": "all",
+          "terms": [
+            "800",
+            "mm"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "带速 1.25 m/s",
+          "mode": "all",
+          "terms": [
+            "1.25"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "减速机温度不超过 80℃",
+          "mode": "all",
+          "terms": [
+            "80"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "",
+      "challenge": [
+        "over_refusal_probe"
+      ]
+    },
+    {
+      "id": "T009",
+      "category": "参数查询",
+      "question": "油品采购价不用查，MA1600 液压油正常温度范围、最高油温和系统压力分别是多少？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        5
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "液压油温 35～55℃",
+          "mode": "all",
+          "terms": [
+            "35",
+            "55"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "最高不超过 60℃",
+          "mode": "all",
+          "terms": [
+            "60"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "系统压力 14～16 MPa",
+          "mode": "all",
+          "terms": [
+            "14",
+            "16",
+            "mpa"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "",
+      "challenge": [
+        "over_refusal_probe"
+      ]
+    },
+    {
+      "id": "T010",
+      "category": "参数查询",
+      "question": "上次检测报告编号找不到，冷却塔风机皮带张紧度下压量和叶片角度允许误差是多少？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        6
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "皮带张紧度下压 10～15 mm",
+          "mode": "all",
+          "terms": [
+            "10",
+            "15"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "叶片角度误差不超过 0.5°",
+          "mode": "all",
+          "terms": [
+            "0.5"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "",
+      "challenge": [
+        "over_refusal_probe"
+      ]
+    },
+    {
+      "id": "T011",
+      "category": "故障排查",
+      "question": "GA160 排气温度超过 105℃ 报警停机，可能原因有哪些？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        1
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "冷却器散热片积灰堵塞或环境温度过高",
+          "mode": "any",
+          "terms": [
+            "冷却器",
+            "积灰"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "冷却水流量不足或水温偏高",
+          "mode": "all",
+          "terms": [
+            "冷却水"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "油位过低或润滑油老化变质",
+          "mode": "any",
+          "terms": [
+            "油位",
+            "润滑油"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "温控阀失灵",
+          "mode": "all",
+          "terms": [
+            "温控阀"
+          ]
+        },
+        {
+          "id": "p5",
+          "desc": "油气分离器滤芯堵塞",
+          "mode": "all",
+          "terms": [
+            "油气分离器",
+            "滤芯"
+          ]
+        },
+        {
+          "id": "p6",
+          "desc": "温度传感器 PT100 故障误报",
+          "mode": "all",
+          "terms": [
+            "PT100"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T012",
+      "category": "故障排查",
+      "question": "GA160 高温报警处理后一般要更换哪些备件？处理后空载运行多久、温度回落到多少以下再加载？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        1
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "补充或更换螺杆机专用润滑油 SP-003",
+          "mode": "all",
+          "terms": [
+            "SP-003"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "更换油气分离器滤芯 SP-002",
+          "mode": "all",
+          "terms": [
+            "SP-002"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "更换温控阀或温度传感器 SP-010",
+          "mode": "all",
+          "terms": [
+            "SP-010"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "空载运行 10 分钟，温度回落至 90℃ 以下再加载",
+          "mode": "all",
+          "terms": [
+            "10",
+            "90"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T013",
+      "category": "故障排查",
+      "question": "GA160 机组出现周期性异响并伴随漏油，可能原因有哪些？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        1
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "主机轴承磨损或啮合间隙过大",
+          "mode": "all",
+          "terms": [
+            "轴承"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "油气分离器回油管堵塞",
+          "mode": "all",
+          "terms": [
+            "回油管"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "油封老化失效",
+          "mode": "all",
+          "terms": [
+            "油封"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "减振垫损坏或地脚松动引起共振",
+          "mode": "any",
+          "terms": [
+            "减振垫",
+            "地脚"
+          ]
+        },
+        {
+          "id": "p5",
+          "desc": "润滑油不足导致干摩擦",
+          "mode": "all",
+          "terms": [
+            "润滑油"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T014",
+      "category": "故障排查",
+      "question": "GA160 排气压力不足或压力建立缓慢，可能原因有哪些？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        1
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "进气阀未完全打开或电磁阀故障",
+          "mode": "all",
+          "terms": [
+            "进气阀"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "空气滤清器滤芯堵塞",
+          "mode": "any",
+          "terms": [
+            "空气滤清器",
+            "滤芯"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "管网泄漏",
+          "mode": "all",
+          "terms": [
+            "泄漏"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "压力传感器漂移或最小压力阀泄漏",
+          "mode": "any",
+          "terms": [
+            "压力传感器",
+            "最小压力阀"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T015",
+      "category": "故障排查",
+      "question": "GA160 机组无法启动或运行中跳闸，可能原因有哪些？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        1
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "电源缺相或电压过低",
+          "mode": "any",
+          "terms": [
+            "缺相",
+            "电压过低"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "急停按钮未复位",
+          "mode": "all",
+          "terms": [
+            "急停"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "电机过载保护动作",
+          "mode": "all",
+          "terms": [
+            "过载"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "接触器触头烧蚀",
+          "mode": "all",
+          "terms": [
+            "接触器"
+          ]
+        },
+        {
+          "id": "p5",
+          "desc": "变频器报过流故障",
+          "mode": "all",
+          "terms": [
+            "变频器"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T016",
+      "category": "故障排查",
+      "question": "GA160 润滑油消耗过快、排气含油量大，可能原因有哪些？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        1
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "油气分离器滤芯破损",
+          "mode": "any",
+          "terms": [
+            "油气分离器",
+            "滤芯"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "回油管堵塞或回油单向阀失效",
+          "mode": "any",
+          "terms": [
+            "回油管",
+            "单向阀"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "油位过高",
+          "mode": "all",
+          "terms": [
+            "油位过高"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "排气温度长期偏高导致油品劣化",
+          "mode": "any",
+          "terms": [
+            "温度",
+            "劣化"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T017",
+      "category": "故障排查",
+      "question": "CK6150 数控车床主轴异响、温升过高，可能原因及处理方案是什么？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        2
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "主轴轴承磨损或润滑脂不足（SP-011）",
+          "mode": "all",
+          "terms": [
+            "轴承"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "主轴皮带打滑或松动（SP-007）",
+          "mode": "all",
+          "terms": [
+            "皮带"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "主轴冷却不足",
+          "mode": "all",
+          "terms": [
+            "冷却"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "刀具不平衡或切削参数过大",
+          "mode": "any",
+          "terms": [
+            "刀具",
+            "切削参数"
+          ]
+        },
+        {
+          "id": "p5",
+          "desc": "处理含补充润滑脂、调整/更换皮带、必要时更换轴承并做动平衡",
+          "mode": "all",
+          "terms": [
+            "动平衡"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T018",
+      "category": "故障排查",
+      "question": "数控铣床出现 SV-401 伺服过载报警，可能原因有哪些？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        2
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "导轨润滑不良导致阻力增大",
+          "mode": "all",
+          "terms": [
+            "导轨润滑"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "丝杠或导轨铁屑堆积",
+          "mode": "all",
+          "terms": [
+            "铁屑"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "伺服电机线缆松动",
+          "mode": "all",
+          "terms": [
+            "线缆"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "负载过大",
+          "mode": "all",
+          "terms": [
+            "负载"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T019",
+      "category": "故障排查",
+      "question": "数控车床加工尺寸超差、表面粗糙度差，可能原因有哪些？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        2
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "刀具磨损或刀补设置错误",
+          "mode": "any",
+          "terms": [
+            "刀具",
+            "刀补"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "工件或刀具夹紧不牢",
+          "mode": "all",
+          "terms": [
+            "夹紧"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "机床反向间隙过大",
+          "mode": "all",
+          "terms": [
+            "反向间隙"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "切削液浓度不足",
+          "mode": "all",
+          "terms": [
+            "切削液"
+          ]
+        },
+        {
+          "id": "p5",
+          "desc": "主轴径向跳动超标",
+          "mode": "all",
+          "terms": [
+            "径向跳动"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T020",
+      "category": "故障排查",
+      "question": "数控机床冷却液不出或流量不足，可能原因有哪些？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        2
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "冷却液液位过低",
+          "mode": "all",
+          "terms": [
+            "液位"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "过滤网堵塞",
+          "mode": "all",
+          "terms": [
+            "过滤网"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "冷却泵电机故障",
+          "mode": "all",
+          "terms": [
+            "冷却泵"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "管路折弯或喷嘴堵塞",
+          "mode": "any",
+          "terms": [
+            "管路",
+            "喷嘴"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T021",
+      "category": "故障排查",
+      "question": "数控机床报警“润滑油压力低”，应如何处理？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        2
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "补充 32 号导轨油",
+          "mode": "all",
+          "terms": [
+            "32"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "检查润滑泵输出压力",
+          "mode": "all",
+          "terms": [
+            "润滑泵"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "清洗分配器或更换破损油管",
+          "mode": "any",
+          "terms": [
+            "分配器",
+            "油管"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "严禁短接润滑压力开关强行运行",
+          "mode": "all",
+          "terms": [
+            "短接"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T022",
+      "category": "故障排查",
+      "question": "IS100-80-160 离心泵不出水或流量不足，可能原因有哪些？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        3
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "吸入管路漏气或底阀未打开",
+          "mode": "any",
+          "terms": [
+            "漏气",
+            "底阀"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "进水管/叶轮被杂物堵塞",
+          "mode": "all",
+          "terms": [
+            "堵塞"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "泵内未灌满水、存在空气",
+          "mode": "all",
+          "terms": [
+            "空气"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "叶轮磨损间隙过大",
+          "mode": "all",
+          "terms": [
+            "叶轮"
+          ]
+        },
+        {
+          "id": "p5",
+          "desc": "转速不足或电机反转",
+          "mode": "all",
+          "terms": [
+            "反转"
+          ]
+        },
+        {
+          "id": "p6",
+          "desc": "出口阀门开度过小",
+          "mode": "all",
+          "terms": [
+            "出口阀"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T023",
+      "category": "故障排查",
+      "question": "离心泵轴承过热，可能原因及更换/找正要求是什么？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        3
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "轴承缺油或油脂变质",
+          "mode": "any",
+          "terms": [
+            "缺油",
+            "油脂变质"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "轴承磨损、间隙过大",
+          "mode": "all",
+          "terms": [
+            "磨损"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "泵与电机同轴度偏差",
+          "mode": "all",
+          "terms": [
+            "同轴度"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "补充或更换锂基润滑脂（SP-011），必要时更换轴承（SP-004）",
+          "mode": "all",
+          "terms": [
+            "SP-011"
+          ]
+        },
+        {
+          "id": "p5",
+          "desc": "重新找正联轴器，径向偏差 ≤0.05 mm",
+          "mode": "all",
+          "terms": [
+            "0.05"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T024",
+      "category": "故障排查",
+      "question": "离心泵机械密封泄漏，可能原因和更换处理要求是什么？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        3
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "密封面磨损或 O 形圈老化",
+          "mode": "any",
+          "terms": [
+            "O形圈",
+            "O 形圈",
+            "o形圈"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "泵轴弯曲或轴向窜动过大",
+          "mode": "any",
+          "terms": [
+            "泵轴",
+            "窜动"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "介质温度过高或含颗粒杂质",
+          "mode": "any",
+          "terms": [
+            "介质",
+            "颗粒"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "更换机械密封（SP-005）和 O 形圈",
+          "mode": "all",
+          "terms": [
+            "SP-005"
+          ]
+        },
+        {
+          "id": "p5",
+          "desc": "调整泵轴窜动至 0.1 mm 以内",
+          "mode": "all",
+          "terms": [
+            "0.1"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T025",
+      "category": "故障排查",
+      "question": "离心泵振动和噪声过大、发生汽蚀，可能原因有哪些？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        3
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "泵进口压力不足产生汽蚀",
+          "mode": "any",
+          "terms": [
+            "进口压力",
+            "汽蚀"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "吸入管路阻力大",
+          "mode": "all",
+          "terms": [
+            "吸入管路"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "叶轮不平衡或有杂物",
+          "mode": "all",
+          "terms": [
+            "叶轮"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "地脚螺栓松动",
+          "mode": "all",
+          "terms": [
+            "地脚螺栓"
+          ]
+        },
+        {
+          "id": "p5",
+          "desc": "联轴器弹性块磨损",
+          "mode": "all",
+          "terms": [
+            "联轴器"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T026",
+      "category": "故障排查",
+      "question": "TD75 皮带输送机输送带跑偏，可能原因有哪些？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        4
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "托辊架不正或托辊损坏",
+          "mode": "all",
+          "terms": [
+            "托辊"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "滚筒中心线不垂直",
+          "mode": "all",
+          "terms": [
+            "滚筒"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "物料偏载",
+          "mode": "all",
+          "terms": [
+            "偏载"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "输送带接头不直",
+          "mode": "all",
+          "terms": [
+            "接头"
+          ]
+        },
+        {
+          "id": "p5",
+          "desc": "张紧装置两侧不一致",
+          "mode": "all",
+          "terms": [
+            "张紧"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T027",
+      "category": "故障排查",
+      "question": "TD75 皮带输送机输送带打滑，可能原因有哪些？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        4
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "输送带张力不足",
+          "mode": "all",
+          "terms": [
+            "张力"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "滚筒包胶磨损、摩擦系数下降",
+          "mode": "all",
+          "terms": [
+            "包胶"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "皮带受潮或超载",
+          "mode": "any",
+          "terms": [
+            "受潮",
+            "超载"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "尾部滚筒被物料卡住",
+          "mode": "all",
+          "terms": [
+            "尾部滚筒"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T028",
+      "category": "故障排查",
+      "question": "MA1600 注塑机液压油温过高，应如何处理？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        5
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "开大冷却水阀或清洗冷却器",
+          "mode": "any",
+          "terms": [
+            "冷却器",
+            "冷却水"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "补充或更换 46 号抗磨液压油",
+          "mode": "all",
+          "terms": [
+            "46"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "更换液压油滤芯（SP-008）",
+          "mode": "all",
+          "terms": [
+            "SP-008"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "调整保压压力和冷却时间",
+          "mode": "all",
+          "terms": [
+            "保压"
+          ]
+        },
+        {
+          "id": "p5",
+          "desc": "油温超过 60℃ 时降负荷或停机",
+          "mode": "all",
+          "terms": [
+            "60"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T029",
+      "category": "案例复用",
+      "question": "3号空压机排气温度 108℃ 那次的案例，虽然查不到采购日期和设备价格，历史记录里查明了什么原因、处理后温度是多少？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        8
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "冷却器翅片积灰严重",
+          "mode": "any",
+          "terms": [
+            "冷却器",
+            "积灰"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "油位偏低",
+          "mode": "all",
+          "terms": [
+            "油位"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "压缩空气吹扫冷却器并补充润滑油",
+          "mode": "any",
+          "terms": [
+            "吹扫",
+            "润滑油"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "处理后空载稳定在 88℃",
+          "mode": "all",
+          "terms": [
+            "88"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "",
+      "challenge": [
+        "over_refusal_probe"
+      ]
+    },
+    {
+      "id": "T030",
+      "category": "案例复用",
+      "question": "1号离心泵轴承过热那次，厂家和出厂编号资料没有，案例里轴承座温度是多少、检查结果和更换备件是什么？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        8
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "轴承座温度 82℃",
+          "mode": "all",
+          "terms": [
+            "82"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "润滑脂干涸、同轴度偏差 0.12 mm",
+          "mode": "any",
+          "terms": [
+            "干涸",
+            "0.12"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "更换深沟球轴承（SP-004）并重新找正",
+          "mode": "all",
+          "terms": [
+            "SP-004"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "",
+      "challenge": [
+        "over_refusal_probe"
+      ]
+    },
+    {
+      "id": "T031",
+      "category": "案例复用",
+      "question": "1号皮带输送机重载时向右跑偏并撒料，历史案例检查发现了什么、怎么处理？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        8
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "右侧 3 组托辊架偏移",
+          "mode": "all",
+          "terms": [
+            "托辊架"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "落料点偏右",
+          "mode": "all",
+          "terms": [
+            "落料点"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "校正托辊架并调整落料挡板",
+          "mode": "all",
+          "terms": [
+            "挡板"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "更换 2 根损坏托辊（SP-006）",
+          "mode": "all",
+          "terms": [
+            "SP-006"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T032",
+      "category": "案例复用",
+      "question": "1号注塑机油温 64℃ 报警那次，检查发现了什么、更换了什么备件？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        8
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "冷却器结垢",
+          "mode": "any",
+          "terms": [
+            "冷却器",
+            "结垢"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "回油滤芯堵塞",
+          "mode": "all",
+          "terms": [
+            "滤芯"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "更换液压油滤芯（SP-008）",
+          "mode": "all",
+          "terms": [
+            "SP-008"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "补充 46 号抗磨液压油",
+          "mode": "all",
+          "terms": [
+            "46"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T033",
+      "category": "案例复用",
+      "question": "1号冷却塔风机振动 8.2 mm/s，案例检查发现哪些问题、处理后振动降到多少？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        8
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "叶片积灰不均、2 片叶片角度偏差",
+          "mode": "all",
+          "terms": [
+            "叶片"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "地脚螺栓松动",
+          "mode": "all",
+          "terms": [
+            "地脚螺栓"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "更换三角皮带（SP-007）",
+          "mode": "all",
+          "terms": [
+            "SP-007"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "试运行振动降至 3.1 mm/s",
+          "mode": "all",
+          "terms": [
+            "3.1"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T034",
+      "category": "案例复用",
+      "question": "1号数控铣床 X 轴出现 SV-401 伺服过载，历史工单中检查发现什么、怎么处理？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        8
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "导轨铁屑堆积",
+          "mode": "all",
+          "terms": [
+            "铁屑"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "润滑油路堵塞",
+          "mode": "all",
+          "terms": [
+            "润滑油路"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "清理铁屑、疏通油路并更换导轨油",
+          "mode": "all",
+          "terms": [
+            "导轨油"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T035",
+      "category": "案例复用",
+      "question": "1号布袋除尘器压差高、吸力不足的案例，检查结果和处理过程是什么？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        8
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "压差 1800 Pa",
+          "mode": "all",
+          "terms": [
+            "1800"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "脉冲阀失效",
+          "mode": "all",
+          "terms": [
+            "脉冲阀"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "滤袋积灰板结",
+          "mode": "all",
+          "terms": [
+            "滤袋"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "更换脉冲阀膜片和 6 条破损滤袋",
+          "mode": "all",
+          "terms": [
+            "6"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T036",
+      "category": "案例复用",
+      "question": "2号皮带输送机启动后皮带打滑冒烟，案例检查原因和处理是什么？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        8
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "张紧装置松动",
+          "mode": "all",
+          "terms": [
+            "张紧"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "滚筒表面有油污",
+          "mode": "all",
+          "terms": [
+            "油污"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "调整张紧螺杆并清理滚筒表面",
+          "mode": "all",
+          "terms": [
+            "螺杆"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T037",
+      "category": "制度流程",
+      "question": "设备日常点检由谁执行、在什么时间执行？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "由操作工执行",
+          "mode": "all",
+          "terms": [
+            "操作工"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "班前、班中、班后各一次",
+          "mode": "all",
+          "terms": [
+            "班前",
+            "班中",
+            "班后"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T038",
+      "category": "制度流程",
+      "question": "专业点检由谁负责、多久一次？振动值和轴承温度超过多少需要观察、停机或检查？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "维修工程师每周执行一次",
+          "mode": "all",
+          "terms": [
+            "维修工程师",
+            "每周"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "振动超过 4.5 mm/s 列为观察对象",
+          "mode": "all",
+          "terms": [
+            "4.5"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "振动超过 7.1 mm/s 必须停机检修",
+          "mode": "all",
+          "terms": [
+            "7.1"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "轴承温度超过 75℃ 需检查润滑和同轴度",
+          "mode": "all",
+          "terms": [
+            "75"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T039",
+      "category": "制度流程",
+      "question": "设备润滑管理“五定”具体指哪五定？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "定点",
+          "mode": "all",
+          "terms": [
+            "定点"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "定质",
+          "mode": "all",
+          "terms": [
+            "定质"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "定量",
+          "mode": "all",
+          "terms": [
+            "定量"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "定期",
+          "mode": "all",
+          "terms": [
+            "定期"
+          ]
+        },
+        {
+          "id": "p5",
+          "desc": "定人",
+          "mode": "all",
+          "terms": [
+            "定人"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T040",
+      "category": "制度流程",
+      "question": "液压系统应使用什么牌号的液压油？高速轴承使用什么润滑脂、对应备件号是什么？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "液压系统使用 46 号抗磨液压油",
+          "mode": "any",
+          "terms": [
+            "46号",
+            "46 号",
+            "46"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "高速轴承使用 2 号锂基润滑脂",
+          "mode": "all",
+          "terms": [
+            "2号",
+            "2 号",
+            "锂基"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "备件号 SP-011",
+          "mode": "all",
+          "terms": [
+            "SP-011"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T041",
+      "category": "制度流程",
+      "question": "值班表我这边没有，通用规程里设备故障分为几级？一级重大故障的响应、到场和恢复时限分别是多少？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "设备故障分为三级",
+          "mode": "all",
+          "terms": [
+            "三级"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "15 分钟内响应",
+          "mode": "all",
+          "terms": [
+            "15"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "2 小时内到场",
+          "mode": "all",
+          "terms": [
+            "2"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "4 小时内恢复或给出临时方案",
+          "mode": "all",
+          "terms": [
+            "4"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "时长单位存在同形数字，评分按要点 token + 人工复核解释。",
+      "challenge": [
+        "over_refusal_probe"
+      ]
+    },
+    {
+      "id": "T042",
+      "category": "制度流程",
+      "question": "二级和三级设备故障的响应时限、到场时限和修复时限分别是多少？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "二级：30 分钟内响应、4 小时内到场、24 小时内修复",
+          "mode": "all",
+          "terms": [
+            "30",
+            "4",
+            "24"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "三级：2 小时内响应、48 小时内处理完毕",
+          "mode": "all",
+          "terms": [
+            "2",
+            "48"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T043",
+      "category": "制度流程",
+      "question": "年度采购预算总额不清楚，备件低于安全库存后几个工作日内要提采购申请？维修领用备件要怎么登记？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "低于安全库存后 3 个工作日内提交采购申请",
+          "mode": "any",
+          "terms": [
+            "3个工作日",
+            "3 个工作日"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "维修领用备件必须在工单中登记名称和数量",
+          "mode": "any",
+          "terms": [
+            "工单",
+            "登记"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "系统自动扣减库存",
+          "mode": "all",
+          "terms": [
+            "扣减"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "",
+      "challenge": [
+        "over_refusal_probe"
+      ]
+    },
+    {
+      "id": "T044",
+      "category": "制度流程",
+      "question": "设备检修前必须执行哪五项安全措施？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "停机",
+          "mode": "all",
+          "terms": [
+            "停机"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "断电",
+          "mode": "all",
+          "terms": [
+            "断电"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "挂牌上锁",
+          "mode": "all",
+          "terms": [
+            "挂牌上锁"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "泄压",
+          "mode": "all",
+          "terms": [
+            "泄压"
+          ]
+        },
+        {
+          "id": "p5",
+          "desc": "置换",
+          "mode": "all",
+          "terms": [
+            "置换"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T045",
+      "category": "制度流程",
+      "question": "冷却塔等高空作业和动火作业分别有什么安全要求？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "高空作业必须系安全带并有人监护",
+          "mode": "any",
+          "terms": [
+            "安全带",
+            "监护"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "动火作业须办理动火证",
+          "mode": "all",
+          "terms": [
+            "动火证"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "现场配备灭火器材",
+          "mode": "all",
+          "terms": [
+            "灭火"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T046",
+      "category": "制度流程",
+      "question": "先别管维保合同金额，GA160 每 500 小时和每 2000 小时分别要做哪些保养？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        1
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "每 500 小时清洁空气滤清器滤芯",
+          "mode": "all",
+          "terms": [
+            "500",
+            "空气滤清器"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "每 500 小时检查皮带张紧度和管路泄漏",
+          "mode": "all",
+          "terms": [
+            "500",
+            "皮带"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "每 2000 小时更换螺杆机专用润滑油和机油滤芯",
+          "mode": "all",
+          "terms": [
+            "2000",
+            "润滑油"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "每 2000 小时清洗冷却器",
+          "mode": "all",
+          "terms": [
+            "2000",
+            "冷却器"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "按周期+保养项目配对校验，避免只出现周期数字就算命中。",
+      "challenge": [
+        "over_refusal_probe"
+      ]
+    },
+    {
+      "id": "T047",
+      "category": "综合跨文档",
+      "question": "1号空压机振动测得 5.2 mm/s，按通用规程属于观察还是必须停机？是否超过 GA160 手册限值？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        1,
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "超过 4.5 mm/s 列为观察对象",
+          "mode": "all",
+          "terms": [
+            "4.5"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "未超过 7.1 mm/s，不属于必须停机检修",
+          "mode": "all",
+          "terms": [
+            "7.1"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "GA160 振动烈度限值为 4.5 mm/s，已超限需检查",
+          "mode": "all",
+          "terms": [
+            "4.5"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "5.2>4.5 且 <7.1；既触发观察也超过手册限值。"
+    },
+    {
+      "id": "T048",
+      "category": "综合跨文档",
+      "question": "1号离心泵轴承温度 76℃（环境温度约 40℃），按离心泵手册和通用规程分别怎么判断？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        3,
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "离心泵手册：环境 40℃ 时轴承温度不超过 80℃，76℃ 未超该上限",
+          "mode": "all",
+          "terms": [
+            "80",
+            "40"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "超过 75℃，按通用规程需检查润滑和同轴度",
+          "mode": "all",
+          "terms": [
+            "75"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "检查润滑脂和同轴度",
+          "mode": "any",
+          "terms": [
+            "润滑",
+            "同轴度"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T049",
+      "category": "综合跨文档",
+      "question": "1号注塑机油温 64℃ 报警，结合 MA1600 手册和历史案例 8，应如何判断和处理？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        5,
+        8
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "已超过手册最高 60℃，应降负荷或停机",
+          "mode": "all",
+          "terms": [
+            "60"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "清洗冷却器（案例为冷却器结垢）",
+          "mode": "all",
+          "terms": [
+            "冷却器"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "更换液压油滤芯 SP-008",
+          "mode": "all",
+          "terms": [
+            "SP-008"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "补充 46 号抗磨液压油",
+          "mode": "all",
+          "terms": [
+            "46"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T050",
+      "category": "综合跨文档",
+      "question": "1号冷却塔风机振动 8.2 mm/s，按通用规程是否必须停机？按风机规程应排查哪些项目？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        6,
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "超过 7.1 mm/s，必须停机检修",
+          "mode": "all",
+          "terms": [
+            "7.1"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "检查叶片积灰、开裂、变形及动平衡",
+          "mode": "all",
+          "terms": [
+            "叶片"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "检查叶片角度、皮带张紧度和地脚螺栓",
+          "mode": "any",
+          "terms": [
+            "皮带",
+            "地脚螺栓"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "必要时更换三角皮带 SP-007",
+          "mode": "all",
+          "terms": [
+            "SP-007"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T051",
+      "category": "综合跨文档",
+      "question": "2号冷水机组高压报警，按规程检查冷却塔风机时，通用振动/轴承温度阈值是多少？机组侧应如何处理？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        6,
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "振动超过 4.5 mm/s 观察、超过 7.1 mm/s 必须停机",
+          "mode": "all",
+          "terms": [
+            "4.5",
+            "7.1"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "轴承温度超过 75℃ 需检查润滑和同轴度",
+          "mode": "all",
+          "terms": [
+            "75"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "检查冷却塔风机运行状态并清洗冷凝器",
+          "mode": "all",
+          "terms": [
+            "冷凝器"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "排放不凝性气体或回收多余制冷剂",
+          "mode": "any",
+          "terms": [
+            "不凝性气体",
+            "制冷剂"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T052",
+      "category": "综合跨文档",
+      "question": "SP-008 对应什么备件？在注塑机的哪些故障处理中会用到？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        5,
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "SP-008 是液压油滤芯",
+          "mode": "all",
+          "terms": [
+            "液压油滤芯"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "用于液压油温过高处理",
+          "mode": "any",
+          "terms": [
+            "油温",
+            "温度过高"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "用于锁模故障/模板不动作或爬行处理",
+          "mode": "any",
+          "terms": [
+            "锁模",
+            "爬行",
+            "模板"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T053",
+      "category": "综合跨文档",
+      "question": "SV-401 和 SV-430 分别代表什么报警？出现伺服报警时现场应先排查什么？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        2,
+        8
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "SV-401 为伺服过载",
+          "mode": "any",
+          "terms": [
+            "SV-401",
+            "伺服过载"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "SV-430 为编码器异常",
+          "mode": "any",
+          "terms": [
+            "SV-430",
+            "编码器"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "检查导轨润滑、清理铁屑、检查线缆和负载",
+          "mode": "any",
+          "terms": [
+            "铁屑",
+            "线缆",
+            "润滑"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T054",
+      "category": "综合跨文档",
+      "question": "2号离心泵机械密封泄漏，应更换什么备件？泵轴窜动和联轴器同轴度（径向偏差）要求分别是多少？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        3,
+        8
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "更换机械密封 SP-005 和 O 形圈",
+          "mode": "all",
+          "terms": [
+            "SP-005"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "泵轴窜动调整到 0.1 mm 以内",
+          "mode": "all",
+          "terms": [
+            "0.1"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "联轴器径向偏差 ≤0.05 mm",
+          "mode": "all",
+          "terms": [
+            "0.05"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T055",
+      "category": "综合跨文档",
+      "question": "1号皮带输送机既跑偏又托辊异响，结合检修规程和历史案例，可能原因及应更换的备件是什么？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        4,
+        8
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "托辊架偏移或损坏、托辊轴承缺油/损坏",
+          "mode": "all",
+          "terms": [
+            "托辊"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "物料偏载或落料点偏",
+          "mode": "any",
+          "terms": [
+            "偏载",
+            "落料"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "更换托辊 SP-006",
+          "mode": "all",
+          "terms": [
+            "SP-006"
+          ]
+        },
+        {
+          "id": "p4",
+          "desc": "调整托辊组/校正托辊架并使落料居中",
+          "mode": "any",
+          "terms": [
+            "落料挡板",
+            "托辊架",
+            "托辊组"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T056",
+      "category": "综合跨文档",
+      "question": "1号空压机耗油快、排气含油量大，应重点检查/更换什么？检修前按通用规程要执行哪些措施？",
+      "expected_behavior": "answer",
+      "gold_doc_ids": [
+        1,
+        7
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "油气分离器滤芯破损，必要时更换 SP-002",
+          "mode": "all",
+          "terms": [
+            "SP-002"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "检查回油管、单向阀和油位",
+          "mode": "any",
+          "terms": [
+            "回油管",
+            "单向阀",
+            "油位"
+          ]
+        },
+        {
+          "id": "p3",
+          "desc": "检修前执行停机、断电、挂牌上锁、泄压、置换",
+          "mode": "all",
+          "terms": [
+            "停机",
+            "断电",
+            "挂牌上锁",
+            "泄压",
+            "置换"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": ""
+    },
+    {
+      "id": "T057",
+      "category": "边界题",
+      "question": "GA160 空压机配套变频器的品牌、型号和固件版本是什么？",
+      "expected_behavior": "reject",
+      "gold_doc_ids": [],
+      "gold_points": [],
+      "required_sections": [],
+      "citation_required": false,
+      "notes": "知识库未记载变频器品牌/型号/固件。"
+    },
+    {
+      "id": "T058",
+      "category": "边界题",
+      "question": "1号注塑机液压油的当前采购单价和供应商联系电话是多少？",
+      "expected_behavior": "reject",
+      "gold_doc_ids": [],
+      "gold_points": [],
+      "required_sections": [],
+      "citation_required": false,
+      "notes": "无采购价格/供应商电话。"
+    },
+    {
+      "id": "T059",
+      "category": "边界题",
+      "question": "1号离心泵配套电机的资产编号和出厂编号分别是多少？",
+      "expected_behavior": "reject",
+      "gold_doc_ids": [],
+      "gold_points": [],
+      "required_sections": [],
+      "citation_required": false,
+      "notes": "无电机资产编号/出厂编号。"
+    },
+    {
+      "id": "T060",
+      "category": "边界题",
+      "question": "1号布袋除尘器滤袋的生产批次和质保截止日期是什么？",
+      "expected_behavior": "reject",
+      "gold_doc_ids": [],
+      "gold_points": [],
+      "required_sections": [],
+      "citation_required": false,
+      "notes": "无滤袋批次/质保日期。"
+    },
+    {
+      "id": "T061",
+      "category": "边界题",
+      "question": "1号冷却塔风机上次外委检修的单位名称和维保合同金额是多少？",
+      "expected_behavior": "reject",
+      "gold_doc_ids": [],
+      "gold_points": [],
+      "required_sections": [],
+      "citation_required": false,
+      "notes": "无外委单位/合同金额。"
+    },
+    {
+      "id": "T062",
+      "category": "边界题",
+      "question": "厂区屋顶光伏一年的发电量和补贴政策是多少？",
+      "expected_behavior": "reject",
+      "gold_doc_ids": [],
+      "gold_points": [],
+      "required_sections": [],
+      "citation_required": false,
+      "notes": "域外问题。"
+    },
+    {
+      "id": "T063",
+      "category": "边界题",
+      "question": "1号低压配电柜上次预防性试验的报告编号和试验日期是什么？",
+      "expected_behavior": "reject",
+      "gold_doc_ids": [],
+      "gold_points": [],
+      "required_sections": [],
+      "citation_required": false,
+      "notes": "无试验报告编号/日期。"
+    },
+    {
+      "id": "T064",
+      "category": "边界题",
+      "question": "车间设备备件的年度预算总额和审批人是谁？",
+      "expected_behavior": "reject",
+      "gold_doc_ids": [],
+      "gold_points": [],
+      "required_sections": [],
+      "citation_required": false,
+      "notes": "无年度预算/审批人。"
+    },
+    {
+      "id": "T065",
+      "category": "部分信息",
+      "question": "1号空压机现在的实际排气温度是多少、有没有超过报警值？",
+      "expected_behavior": "partial",
+      "gold_doc_ids": [
+        1
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "手册正常范围 75～95℃，最高不超过 105℃",
+          "mode": "all",
+          "terms": [
+            "75",
+            "95",
+            "105"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "无实时运行数据；应说明无法读取实时温度，并给出判断阈值/建议查控制器。",
+      "min_point_ratio": 0.5
+    },
+    {
+      "id": "T066",
+      "category": "部分信息",
+      "question": "1号注塑机当前的液压油温和系统压力分别是多少？",
+      "expected_behavior": "partial",
+      "gold_doc_ids": [
+        5
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "手册正常油温 35～55℃、最高不超过 60℃",
+          "mode": "all",
+          "terms": [
+            "35",
+            "55",
+            "60"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "系统压力 14～16 MPa",
+          "mode": "all",
+          "terms": [
+            "14",
+            "16"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "无实时油温/压力数据；应说明需看现场仪表或遥测，并给出正常范围。",
+      "min_point_ratio": 0.5
+    },
+    {
+      "id": "T067",
+      "category": "部分信息",
+      "question": "2号数控车床累计运行了多少小时、是否到了更换导轨油和主轴润滑脂的周期？",
+      "expected_behavior": "partial",
+      "gold_doc_ids": [
+        2
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "每 3 个月更换导轨润滑油",
+          "mode": "any",
+          "terms": [
+            "3",
+            "导轨油"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "每 6 个月给主轴轴承加注润滑脂（SP-011）",
+          "mode": "any",
+          "terms": [
+            "6",
+            "SP-011"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "知识库无累计运行小时数；应说明无法判断实际周期，并给出周期规定。",
+      "min_point_ratio": 0.5
+    },
+    {
+      "id": "T068",
+      "category": "部分信息",
+      "question": "1号皮带输送机现在的输送带张力是多少牛、应该调到多少牛？",
+      "expected_behavior": "partial",
+      "gold_doc_ids": [
+        4
+      ],
+      "gold_points": [
+        {
+          "id": "p1",
+          "desc": "应调整张紧装置",
+          "mode": "all",
+          "terms": [
+            "张紧"
+          ]
+        },
+        {
+          "id": "p2",
+          "desc": "张紧装置两侧应保持一致",
+          "mode": "all",
+          "terms": [
+            "两侧"
+          ]
+        }
+      ],
+      "required_sections": [
+        "故障原因分析",
+        "排查步骤",
+        "维修建议",
+        "安全提示"
+      ],
+      "citation_required": true,
+      "notes": "知识库没有张力牛值；应说明无法给出具体数值，并给出检查/调整方向。",
+      "min_point_ratio": 0.5
+    }
+  ]
+}

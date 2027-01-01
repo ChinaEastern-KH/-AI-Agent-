@@ -469,3 +469,13 @@ cd <repo>\ai-service
 
 - 结论：本次重跑两端边界拒答关键词均达 2/2；llama 端 CUDA 加速后单题从 35.96s 降到 4.67s、要点命中 45.6%→50.0%；OpenVINO CPU 端要点命中 69.6%→78.3%（全要点 11/18→13/18）、平均耗时 134.95s→118.14s，答案长度 883.8→781.5 字，但速度仍明显慢于 CUDA llama。20 题样本小且生成具随机性，仅作工程回归口径，不宣称统计显著。
 - 双后端测试期间 `.env` 临时切到 OpenVINO，结束后已由 `11_switch_env_llama.ps1` 切回 llama 并停止 :11435；随后在 llama CUDA 后端完成全量大回归（见 `docs/24` §7）。
+
+## 11. 2027-01-02 v2 数据与评测口径升级（尚未用 data_v2 重训）
+
+> 本节只记录与旧 20 题/558 条口径不同的新增资产与基线，完整说明见 **`docs/25-v2独立评测集与平衡SFT数据集说明.md`**。
+
+- **评测集 v2**：`ai-service/llm_finetune/eval/qa_test_v2.json`（冻结 68 题：answer 56 / partial 4 / reject 8，13 个抗过度拒答探针）与 `qa_dev_v2.json`（36 题：28 / 2 / 6）；构建脚本 `build_qa_v2.py`。
+- **SFT v2**：`ai-service/llm_finetune/build_sft_dataset_v2.py` → `data_v2/` 共 **1002 条**（train 902 / val 100；事实/故障 50.6%、案例/工单 16.4%、多跳 6.7%、边界/部分 7.1%、外部 19.3%）；答案去重率 94.3%，与 124 道评测题最大字符二元组 Jaccard 0.5476（阈值 0.55），并生成 251 条（25.05%）分层抽检 CSV（人工签字栏待填）。
+- **评分脚本**：`scripts/eval_v2.py`（gen/score/selftest），支持逐要点覆盖、数字/备件号边界、四段结构、行内引用、标准文档命中、过度拒答探针、bootstrap 95% CI（5000 次，seed 42）；`selftest` 全 PASS。
+- **dev 基线（旧 r3 权重，仅作基线，不是 v2 成绩）**：36/36 成功，strict 16.67%（6/36，95% CI 5.56%~30.56%）、behavior 19.44%、要点覆盖均值 0.3889；产物 `.runtime/eval_v2_gen_dev_tuned3b_r3.json`、`.runtime/eval_v2_score_dev_tuned3b_r3.json/.md`。正式 test 集留待用 `data_v2` 重训后一次性运行（本轮仅 5 题冒烟，不作结论）。
+- **当前状态**：线上仍为 r3 权重；尚未用 `data_v2` 重新训练、导出或做双后端 v2 评测。旧 20 题结果（§10.7）继续作为历史口径保留，不再作为“准确率非常高”的依据。

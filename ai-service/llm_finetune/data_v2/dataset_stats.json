@@ -1,0 +1,109 @@
+{
+  "version": "2.0",
+  "generatedAt": "2027-01-02 04:58:16",
+  "method": "rule-structured + grounded checks + dedup",
+  "kb": {
+    "docs": 8,
+    "chunks": 37,
+    "faultBlocks": 32,
+    "ordersArchived": 42,
+    "ordersUsedAfterQualityFilter": 20
+  },
+  "kept": 1002,
+  "train": 902,
+  "val": 100,
+  "bySourceType": {
+    "fault_diag": 395,
+    "manual_fact": 85,
+    "maintenance": 27,
+    "case_reuse": 84,
+    "work_order": 80,
+    "multi_hop": 67,
+    "boundary": 71,
+    "ext_cfdk": 90,
+    "ext_fsiq": 63,
+    "ext_ai4i": 40
+  },
+  "trainBySourceType": {
+    "fault_diag": 355,
+    "maintenance": 24,
+    "work_order": 72,
+    "case_reuse": 76,
+    "boundary": 64,
+    "ext_cfdk": 81,
+    "multi_hop": 60,
+    "ext_fsiq": 57,
+    "manual_fact": 77,
+    "ext_ai4i": 36
+  },
+  "valBySourceType": {
+    "boundary": 7,
+    "case_reuse": 8,
+    "ext_fsiq": 6,
+    "multi_hop": 7,
+    "fault_diag": 40,
+    "work_order": 8,
+    "ext_cfdk": 9,
+    "ext_ai4i": 4,
+    "manual_fact": 8,
+    "maintenance": 3
+  },
+  "coarseBalance": {
+    "知识库事实与故障诊断": 507,
+    "案例与工单复用": 164,
+    "多跳与阈值决策": 67,
+    "边界与部分信息": 71,
+    "外部开源数据": 193
+  },
+  "coarseBalanceRatio": {
+    "知识库事实与故障诊断": 0.506,
+    "案例与工单复用": 0.1637,
+    "多跳与阈值决策": 0.0669,
+    "边界与部分信息": 0.0709,
+    "外部开源数据": 0.1926
+  },
+  "rawCounts": {
+    "fault_diag": 396,
+    "manual_fact": 88,
+    "maintenance": 28,
+    "case_reuse": 84,
+    "work_order": 80,
+    "multi_hop": 84,
+    "boundary": 78,
+    "external": 193
+  },
+  "dropped": {
+    "forbidden_similar": 12,
+    "duplicate_question": 15,
+    "validate_ungrounded_number": 2,
+    "ext_duplicate_question": 17
+  },
+  "forbiddenQuestions": 124,
+  "distinctAnswerCount": 945,
+  "distinctAnswerRatio": 0.9431,
+  "auditSampleCount": 251,
+  "auditRatio": 0.2505,
+  "quality": {
+    "distinctQuestionRatio": 1.0,
+    "questionLen": {
+      "min": 15,
+      "median": 31.0,
+      "mean": 32.6,
+      "max": 75
+    },
+    "answerLen": {
+      "min": 164,
+      "median": 260.0,
+      "mean": 264.3,
+      "max": 453
+    },
+    "sectionCitationCoverage": 0.9711,
+    "evalSimilarity": {
+      "threshold": 0.55,
+      "max": 0.5476,
+      "mean": 0.1862,
+      "evalQuestionCount": 124
+    }
+  },
+  "elapsedSec": 13.79
+}
