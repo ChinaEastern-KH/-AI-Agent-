@@ -322,6 +322,9 @@ async function fullFlow() {
   const rep = loadPage('pages/report/report.js')
   rep.onLoad({})
   await waitUntil(() => rep.data.devices.length > 0)
+  const flowDeviceId = rep.data.devices[0].id
+  const flowDeviceStatus = rep.data.devices[0].status
+  let probeConversationId = null
   ok('F1 报修页仅列正常/维修中设备', rep.data.devices.every((d) => d.status === '正常' || d.status === '维修中'))
   rep.onDeviceChange({ detail: { value: 0 } })
   rep.onInput({ currentTarget: { dataset: { field: 'title' } }, detail: { value: 'mp_flow测试工单-轴承异响' } })
@@ -392,6 +395,7 @@ async function fullFlow() {
   const last = ai.data.messages[ai.data.messages.length - 1]
   ok('F12 流式问答完成且有引用卡片', last && last.role === 'assistant' && last.content.length > 20 && last.citations.length > 0, last && last.content.slice(0, 40))
   ok('F13 会话ID回写（saved事件）', !!ai.data.conversationId)
+  probeConversationId = ai.data.conversationId || null
   // 竞态验证：首次进入诊断页时 prefill 设备关联（devices 未加载完成）
   storage.set('ai_prefill', { deviceId: 1, q: '竞态探针' })
   const ai2 = loadPage('pages/ai/ai.js')
@@ -422,10 +426,25 @@ async function fullFlow() {
   odB.cancel()
   await waitUntil(() => odB.data.detail && odB.data.detail.status === '已取消')
   ok('F17 待接单取消生效', odB.data.detail.status === '已取消')
-  // 清理：删除测试工单并回补库存
+  // 清理：删除测试工单、探针会话并恢复设备原始状态与库存
   cleanup(orderId, 1)
   cleanup(orderId2, null)
+  cleanupProbe(probeConversationId, flowDeviceId, flowDeviceStatus)
   ok('F15 测试工单清理+库存回补', true)
+}
+
+function cleanupProbe(conversationId, deviceId, deviceStatus) {
+  const mysql = 'C:\\Program Files\\MySQL\\MySQL Server 8.0\\bin\\mysql.exe'
+  let sql = ''
+  if (conversationId) {
+    const cid = Number(conversationId)
+    sql += `DELETE FROM ai_feedback WHERE conversation_id=${cid} OR message_id IN (SELECT id FROM ai_message WHERE conversation_id=${cid}); DELETE FROM ai_message WHERE conversation_id=${cid}; DELETE FROM ai_conversation WHERE id=${cid};`
+  }
+  if (deviceId) {
+    const safeStatus = String(deviceStatus || '正常').replace(/[^\u4e00-\u9fa5A-Za-z0-9]/g, '')
+    sql += ` UPDATE device SET status='${safeStatus}' WHERE id=${Number(deviceId)};`
+  }
+  if (sql) execFileSync(mysql, ['-h', '127.0.0.1', '-P', '3307', '-u', 'root', 'ai_ops', '-e', sql], { stdio: 'pipe' })
 }
 
 function apiLogin(username) {

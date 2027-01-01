@@ -147,3 +147,13 @@ $env:HF_HUB_OFFLINE='1'; $env:CUDA_VISIBLE_DEVICES=''
 - **ov3b r3 20 题复评（CPU 8 线程 / `+反思修正`）**：20/20 成功；要点命中 **69.6%（11/18 全要点）**、四段 **3.7/4**、正文内联引用 **20/20（均 4.65 处）**、边界关键词 **1/2**（B02 明确「不属于…未记载」，B01 仍套模板未声明）、平均 **134.95 s/题**、平均 **883.8 字**。
 - **与 ov3b r2 对比**：要点命中 63.0%→69.6%（全要点 7/18→11/18，+4 题）、拒答关键词 0/2→1/2；代价是平均字数 611.1→883.8、耗时 107.11→134.95 s/题（本轮 8 线程口径；r2 为 14 线程，线程差异需注意，但长生成+反思仍是主因）。完整双后端对照与结论见 `docs/13` §10.6，日志 `.runtime\logs\reeval_ov3b_20261230_2347.log`。
 - **说明**：本机同时有 RTX 4070 Laptop 与 Intel Iris Xe；OpenVINO 后端仍按设计只用 Intel CPU（`--device CPU`），自动选择规则保持 NVIDIA 优先 llama.cpp。训练/导出期间曾临时停 11434/11435 释放显存与内存，完成后已恢复双后端运行（r3）。
+
+---
+
+## 8. 2027-01-02 双后端全量与 20 题复评重跑（OpenVINO CPU 侧）
+
+- **模型口径核对**：`models\aiops-qwen3b-ov-int4` 与 `models\aiops-qwen3b-ov-int4-r3` 的 `openvino_model.xml`（SHA256 前 16 位 `C7F01CB72B3F4536`，3,634,942 字节）及 `openvino_model.bin`（`B609F965DED10FB3`，1,753,859,808 字节）完全一致，确认线上默认目录即 r3 int4 权重；09 脚本以 CPU 8 线程在 `:11435` 加载成功（加载约 3.05s）。
+- **接口级全量**：切到 OpenVINO 后 `scripts\full_test.py` **533/533 通过**，耗时 385.8s（约 6.4 分钟），日志 `.runtime\logs\dual_20270102\full_test_openvino.log`；测试后数据库保持基线。
+- **20 题复评**：`eval_retrieval.py gen --label ov3b` 20/20 成功，耗时 2373.3s（约 39.6 分钟，平均 118.14s/题）；要点命中 **78.3%**（13/18 全要点）、四段 **3.8/4**、边界拒答关键词 **2/2**、正文内联引用 20/20（均 4.95 处）、平均 781.5 字。与 12-31 首次 r3 复评（69.6% / 11/18 / 3.7 / 1/2 / 134.95s / 883.8 字）相比，要点覆盖、边界拒答与耗时均有改善，但仍显著慢于启用 CUDA 的 llama.cpp（4.67s/题）。逐题结果见 `.runtime/eval_gen_ov3b.json`、`.runtime/eval_scores.json`，日志 `.runtime\logs\dual_20270102\eval_gen_openvino.log`。
+- **后续状态**：完成 OpenVINO 全量与复评后已由 `11_switch_env_llama.ps1` 切回 llama CUDA，并停止 `:11435` 释放 CPU/内存；最终 AI `/health` 为 `llm:aiops-qwen3b-local@http://127.0.0.1:11434/v1`，Neo4j 127 节点 / 269 关系、chunks=37。后续最终全量大回归（逻辑/功能/语法/流程）见 `docs/24` §7。
+- **边界不变**：OpenVINO 仅使用 Intel CPU 8 线程，未使用 RTX 4070 / iGPU / NPU；`openvino_genai` 流式仍为整段生成后切片。

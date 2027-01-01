@@ -208,8 +208,12 @@ function postStream(url, data, onEvent, extra = {}) {
         ev = JSON.parse(raw)
       } catch (e) { return }
       gotAny = true
-      if (ev.type === 'saved' || ev.type === 'done') {
-        if (ev.type === 'saved') finished = true
+      if (ev.type === 'saved' && !finished) {
+        finished = true
+        if (onEvent) onEvent(ev)
+        // 收到 saved 即代表服务端已完成落库与全部事件，立即结束等待，避免服务端慢关闭连接时界面一直停留在思考中
+        resolve({ streamEnded: true })
+        return
       }
       if (onEvent) onEvent(ev)
     }

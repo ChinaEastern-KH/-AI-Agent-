@@ -426,7 +426,9 @@ cd <repo>\ai-service
   - 激活：r2 线上权重归档于 `models\archive_r2_20261230_2344\`（含 `manifest.json`）；当前 11434 llama 与 11435 OpenVINO 均为 r3（AI `/health` = `aiops-qwen3b-local@http://127.0.0.1:11434/v1`）。
 - **全本地化**：`ai-service/.env` / `.env.example` 默认均为本机 llama（`http://127.0.0.1:11434/v1`，`aiops-qwen3b-local`，`LLM_TIMEOUT=300`）；`app/config.py` 默认 `llm_local_only=True`，`.env` 增加 `LLM_LOCAL_ONLY=true`；`app/llm.py` 初始化时校验 `LLM_BASE_URL` 主机名，非 `127.0.0.1 / localhost / ::1` 直接拒绝并回退 `extractive-fallback`（已用 `LLM_BASE_URL=https://api.deepseek.com/v1` 实测：`available=False`，mode 为 `extractive-fallback（LLM_LOCAL_ONLY 拒绝非本机地址）`）；含云端 Key 的旧备份 `.env.bak_before_local` 已删除；`07_switch_env_back.ps1` 改为兼容别名（转调 `11_switch_env_llama.ps1`）；`eval_retrieval.py` 的 `deepseek` label 仅保留历史结果，不再调用。
 
-### 10.6 r3 拒答补训权重双后端 20 题复评（2026-12-31，`scripts/13_reeval_both_backends.ps1`）
+### 10.6 r3 拒答补训权重双后端 20 题复评（2026-12-31 首次，`scripts/13_reeval_both_backends.ps1`）
+
+> 说明：本节为 2026-12-31 首次 r3 复评（CPU llama）的历史记录；2027-01-02 启用 llama.cpp CUDA 后已按相同 r3 权重与同一 20 题重跑，最新结果见 §10.7（llama 50.0% / 7/18 / 4.67s；OpenVINO 78.3% / 13/18 / 118.14s，两端边界拒答均 2/2）。
 
 - 运行口径：tuned3b r3 = llama-server CPU 8 线程（:11434，Q4_K_M-r3）；ov3b r3 = OpenVINO CPU 8 线程（:11435，int4-r3，`+反思修正`）；均 20/20 请求成功，AI 服务经真实 `/ai/ask` 调用。原始结果 `.runtime/eval_gen_tuned3b.json`、`.runtime/eval_gen_ov3b.json`、`.runtime/eval_scores.json`，日志 `.runtime\logs\reeval_{tuned3b,ov3b}_20261230_2347.log`。
 - 复评命令：训练导出用 `scripts\14_train_refusal_r3.ps1`；激活与复评用 `scripts\15_activate_r3_reeval.ps1`（本次因 15 挂起改为依次运行 `05`/`09` 后直接 `13_reeval_both_backends.ps1`，脚本已在之后修复）。
@@ -448,3 +450,22 @@ cd <repo>\ai-service
 2. **双后端分化**：OpenVINO 端事实要点 **63.0%→69.6%（7/18→11/18 全要点）** 提升明显，但输出变长（611→884 字）、平均耗时升到 **135.0s/题**（8 线程口径）；llama 端事实要点 **63.0%→45.6%（9/18→7/18）**、全要点下降 2 题，耗时 35.96s、字数基本不变。两端平均全要点 (7+11)/36=50.0% vs r2 (9+7)/36=44.4% 略升，但 llama 端回退明显，不能宣称全面优于 r2。
 3. **原因判断**：r3 在 r2 权重上继续 2 epochs 追加训练，65 条拒答样本以短答/模板化为主，模型对部分事实题也变短、细节召回下降（E01 缺 75/95/105、E03/E04/E06/E07/E08/E10/E16/E17 丢关键词）；llama 端 3B 容量下拒答与事实覆盖存在权衡，20 题样本小、生成随机性下也有波动，需如实看待。
 4. **线上状态与回退**：当前生产权重已切到 r3（11434/11435 均 r3，AI `/health` 指向 llama 本地）；r2 完整权重在 `models\archive_r2_20261230_2344\`。如答辩演示更看重 llama 端事实要点覆盖，可把归档内 `aiops-qwen3b-q4_k_m.gguf` 与 `aiops-qwen3b-ov-int4` 移回 `models\` 后按 `05/09` 重启双后端（回退即可）；若演示「知识库外拒答」，保留 r3 更合适。后续若再迭代：只对 65 条拒答样本训练 1 epoch（lr 2e-5）或按来源降权事实样本，避免全量重训冲淡事实分布。
+
+### 10.7 2027-01-02 双后端全量 + 20 题复评重跑（CUDA llama / OpenVINO CPU）
+
+- 背景：`05_start_llama_server.ps1` 与 `12_auto_select_backend.ps1` 已支持 NVIDIA 机器自动启用 `.runtime\llm\llama-cuda\llama-server.exe -ngl 99`；在 4070 Laptop 上用同一 r3 权重重跑双后端 `full_test.py`（各 533/533：llama CUDA 72.5s、OpenVINO CPU 8 线程 385.8s）与 20 题复评（`eval_retrieval.py gen --label tuned3b/ov3b` + `score`/`report`）。
+- 复评口径：llama CUDA（r3 `aiops-qwen3b-q4_k_m.gguf`，:11434）20/20 成功、用时 103.9s；OpenVINO CPU 8 线程（默认目录 `aiops-qwen3b-ov-int4` 经 SHA256 核对与 `-r3` 目录一致，:11435）20/20 成功、用时 2373.3s（约 39.6 分钟）。原始结果 `.runtime/eval_gen_tuned3b.json`、`.runtime/eval_gen_ov3b.json`、`.runtime/eval_scores.json`；日志 `.runtime\logs\dual_20270102\`。
+
+| 指标 | tuned3b r3（12-31 CPU） | **tuned3b r3（01-02 CUDA）** | ov3b r3（12-31 CPU） | **ov3b r3（01-02 CPU）** |
+| --- | --- | --- | --- | --- |
+| 要点 token 命中 | 45.6% | **50.0%** | 69.6% | **78.3%** |
+| 全要点答全(18 题) | 7/18 | **7/18** | 11/18 | **13/18** |
+| 四段结构均值 | 4.0/4 | **3.95/4** | 3.7/4 | **3.8/4** |
+| 边界拒答（关键词） | 1/2 | **2/2** | 1/2 | **2/2** |
+| 正文内联引用覆盖 | 20/20（均 4.65 处） | **20/20（均 4.85 处）** | 20/20（均 4.65 处） | **20/20（均 4.95 处）** |
+| 平均耗时 | 35.96s | **4.67s** | 134.95s | **118.14s** |
+| 平均字数 | 255.4 | **299.1** | 883.8 | **781.5** |
+| 成功题数 | 20/20 | **20/20** | 20/20 | **20/20** |
+
+- 结论：本次重跑两端边界拒答关键词均达 2/2；llama 端 CUDA 加速后单题从 35.96s 降到 4.67s、要点命中 45.6%→50.0%；OpenVINO CPU 端要点命中 69.6%→78.3%（全要点 11/18→13/18）、平均耗时 134.95s→118.14s，答案长度 883.8→781.5 字，但速度仍明显慢于 CUDA llama。20 题样本小且生成具随机性，仅作工程回归口径，不宣称统计显著。
+- 双后端测试期间 `.env` 临时切到 OpenVINO，结束后已由 `11_switch_env_llama.ps1` 切回 llama 并停止 :11435；随后在 llama CUDA 后端完成全量大回归（见 `docs/24` §7）。
