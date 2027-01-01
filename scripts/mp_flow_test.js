@@ -236,6 +236,78 @@ async function readonlyFlow() {
   ok('R12f 流式 error 后等待服务端兜底 done，仅在无内容时才回退非流式并回滚用户气泡',
     aiJsSrc.includes('if (streamError && !doneRes && !streamedText) throw new Error(streamError)')
     && aiJsSrc.includes('streamIdx - 1'))
+
+  // ---------- 流式异常运行时模拟（stub utils/request，不访问网络） ----------
+  const reqMod = require(path.join(MP, 'utils', 'request.js'))
+  async function withRequestStub(patch, fn) {
+    const saved = { postStream: reqMod.postStream, post: reqMod.post, get: reqMod.get }
+    Object.assign(reqMod, patch)
+    try { return await fn() } finally { Object.assign(reqMod, saved) }
+  }
+  function freshAi() {
+    const p = loadPage('pages/ai/ai.js')
+    p.setData({ question: '', messages: [], asking: false, conversationId: null, workOrderId: null, devices: [], deviceIndex: 0 })
+    return p
+  }
+  // 1) error 之后服务端降级补发 done：直接采用兜底回答，不调用非流式接口
+  let fallbackCalls1 = 0
+  await withRequestStub({
+    postStream: async (url, payload, onEvent) => {
+      onEvent({ type: 'meta', citations: [], route: 'diagnosis' })
+      onEvent({ type: 'error', message: '生成阶段超时' })
+      onEvent({ type: 'done', answer: '服务端兜底的完整诊断回答，包含排查步骤与安全提示。', citations: [] })
+      onEvent({ type: 'saved', messageId: 77, conversationId: 88 })
+    },
+    post: async () => { fallbackCalls1++; return { answer: '不应被调用', conversationId: 99 } }
+  }, async () => {
+    const aiErr = freshAi()
+    aiErr.setData({ question: '空压机排气温度高怎么办？' })
+    await aiErr.send()
+    const msgs = aiErr.data.messages
+    ok('R12g 流式 error 后服务端补发 done：采用 done 回答且不回退非流式',
+      fallbackCalls1 === 0 && msgs.length === 2 && msgs[1].role === 'assistant'
+      && msgs[1].content.includes('服务端兜底的完整诊断回答') && aiErr.data.conversationId === 88
+      && msgs[1].messageId === 77 && aiErr.data.asking === false,
+      `fallback=${fallbackCalls1} msgs=${JSON.stringify(msgs).slice(0, 160)}`)
+  })
+  // 2) 只有 error 没有内容：自动回退普通问答，保留用户问题且只生成一条回答
+  let fallbackCalls2 = 0
+  let fallbackPayload = null
+  await withRequestStub({
+    postStream: async (url, payload, onEvent) => {
+      onEvent({ type: 'error', message: 'AI 服务暂不可用' })
+    },
+    post: async (url, payload) => {
+      fallbackCalls2++; fallbackPayload = payload
+      return { answer: '非流式回退返回的诊断回答，提供可执行的排查建议。', conversationId: 66, messageId: 55, citations: [] }
+    }
+  }, async () => {
+    const aiFb = freshAi()
+    aiFb.setData({ question: '离心泵轴承温度高如何处理？' })
+    await aiFb.send()
+    const msgs = aiFb.data.messages
+    ok('R12h 流式仅有 error 无内容：自动回退非流式且不重复用户气泡',
+      fallbackCalls2 === 1 && fallbackPayload && fallbackPayload.question === '离心泵轴承温度高如何处理？'
+      && msgs.length === 2 && msgs[0].role === 'user' && msgs[1].role === 'assistant'
+      && msgs[1].content.includes('非流式回退返回') && aiFb.data.conversationId === 66
+      && aiFb.data.asking === false,
+      `fallback=${fallbackCalls2} msgs=${JSON.stringify(msgs).slice(0, 160)}`)
+  })
+  // 3) 流式与普通问答都失败：回滚占位与本次用户气泡，问题回填输入框并提示
+  const toastBefore = toasts.length
+  await withRequestStub({
+    postStream: async () => { throw new Error('network down') },
+    post: async () => { throw new Error('network down') }
+  }, async () => {
+    const aiDown = freshAi()
+    aiDown.setData({ question: '皮带输送机跑偏如何调整？' })
+    await aiDown.send()
+    ok('R12i 流式与非流式均失败：回滚本次气泡并回填问题',
+      aiDown.data.messages.length === 0 && aiDown.data.question === '皮带输送机跑偏如何调整？'
+      && aiDown.data.asking === false
+      && toasts.slice(toastBefore).some((t) => String(t).includes('网络不稳定')),
+      `messages=${aiDown.data.messages.length} q=${aiDown.data.question} toasts=${JSON.stringify(toasts.slice(toastBefore))}`)
+  })
   // 我的页
   const mine = loadPage('pages/mine/mine.js')
   mine.onShow()

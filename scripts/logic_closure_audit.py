@@ -11,6 +11,7 @@
   F. 规则预警 fault_freq 排除预防性维护/风险提醒派生工单，普通故障工单仍正常计数
   G. 同一设备已有在办预防性工单时，新风险提醒复用该工单（不重复派单）
   H. 设备物理删除保护：有遥测/告警/维保等历史记录禁止删除，无历史的测试设备可删
+  I. 知识库文档删除闭环：切片/三元组/案例 kb_doc_id 引用清理，删除不被 AI 回删切片行锁阻塞
 
 用法：python scripts/logic_closure_audit.py
 测试结束后按起始最大 ID + T-AUD- 设备前缀清理，恢复基线。
@@ -152,6 +153,7 @@ TABLES = ["work_order", "work_order_log", "work_order_part", "work_order_collab"
           "device_metric", "device_telemetry", "device_maintenance_record",
           "ai_conversation", "ai_message", "ai_feedback", "learning_sample", "model_iteration"]
 START = {t: max_id(t) for t in TABLES}
+CREATED_DOCS = []
 BASE_DOCS = call("GET", "/ai/status", ADM)[2].get("docs")
 BASE_CHUNKS = call("GET", "/ai/status", ADM)[2].get("chunks")
 print(f"基线: docs={BASE_DOCS} chunks={BASE_CHUNKS} tables=" + json.dumps(START, ensure_ascii=False))
@@ -159,10 +161,19 @@ print(f"基线: docs={BASE_DOCS} chunks={BASE_CHUNKS} tables=" + json.dumps(STAR
 
 def cleanup():
     print("\n========== 清理测试数据 ==========")
+    for did in list(CREATED_DOCS):
+        try:
+            call("DELETE", f"/knowledge/docs/{did}", ADM, timeout=30)
+            CREATED_DOCS.remove(did)
+        except Exception:
+            pass
     conn = db()
     try:
         cur = conn.cursor()
-        cur.execute("DELETE FROM ops_case WHERE id > %s", (START["ops_case"],))
+        cur.execute("DELETE FROM ops_case WHERE id > %s OR case_no LIKE 'T-AUD-%%'", (START["ops_case"],))
+        cur.execute("DELETE FROM knowledge_triple WHERE doc_id IN (SELECT id FROM knowledge_doc WHERE title LIKE 'T-AUD-%%')")
+        cur.execute("DELETE FROM knowledge_chunk WHERE doc_id IN (SELECT id FROM knowledge_doc WHERE title LIKE 'T-AUD-%%')")
+        cur.execute("DELETE FROM knowledge_doc WHERE title LIKE 'T-AUD-%%'")
         cur.execute("DELETE FROM learning_sample WHERE id > %s", (START["learning_sample"],))
         cur.execute("DELETE FROM ai_feedback WHERE id > %s", (START["ai_feedback"],))
         cur.execute("DELETE FROM ai_message WHERE conversation_id > %s", (START["ai_conversation"],))
@@ -340,6 +351,42 @@ try:
     check("H2 拒绝原因明确提示停用或报废", m and ("禁止删除" in m or "停用" in m), str(m))
     d_fresh = create_device(ADM, "T-AUD-FRESH", "审计无历史设备", 0)
     ok("H3 无任何历史记录的测试设备仍可正常删除（不影响既有清理口径）", call("DELETE", f"/devices/{d_fresh['id']}", ADM))
+
+    # ------------------------------------------------------------------
+    print("\n========== I. 知识库文档删除清理闭环 ==========")
+    stamp = int(time.time() * 1000) % 100000000
+    kb_title = f"T-AUD-KB-{stamp}"
+    kb = ok("I1 创建知识文档并由 AI 服务完成切片向量化", call("POST", "/knowledge/docs", ADM, {
+        "title": kb_title, "sourceType": "设备手册", "fileName": "t-aud-kb.md",
+        "content": "T-AUD 测试文档：空压机排气温度升高时，应优先检查冷却器散热片是否积灰、冷却水流量与进水温度是否正常，并检查润滑油位与温控阀动作。"
+    }, timeout=180), lambda d: d.get("id") and int(d.get("indexed") or 0) == 1 and int(d.get("chunkCount") or 0) > 0)
+    DOC_ID = kb["id"]
+    CREATED_DOCS.append(DOC_ID)
+    kb_chunks = q_one("SELECT COUNT(*) AS c FROM knowledge_chunk WHERE doc_id=%s", (DOC_ID,))["c"]
+    check("I2 文档切片已落库", kb_chunks > 0, f"chunks={kb_chunks}")
+    q_exec("INSERT INTO knowledge_triple(tenant_id, doc_id, fault_name, cause, solution, evidence, method) "
+           "VALUES (1,%s,'T-AUD测试故障','测试原因','测试方案','审计测试','manual')", (DOC_ID,))
+    q_exec("INSERT INTO ops_case(tenant_id, case_no, title, status, kb_doc_id, created_at, updated_at) "
+           "VALUES (1,%s,'T-AUD 知识删除引用测试案例','已发布',%s,NOW(),NOW())",
+           (f"T-AUD-KB-{stamp}", DOC_ID))
+    check("I3 已构造三元组与经验案例对文档的引用",
+          q_one("SELECT COUNT(*) AS c FROM knowledge_triple WHERE doc_id=%s", (DOC_ID,))["c"] == 1
+          and q_one("SELECT COUNT(*) AS c FROM ops_case WHERE kb_doc_id=%s", (DOC_ID,))["c"] == 1)
+    del_r = call("DELETE", f"/knowledge/docs/{DOC_ID}", ADM, timeout=30)
+    ok("I4 删除知识文档成功且未触发 AI 回删切片行锁超时", del_r)
+    if del_r[0] == 200:
+        CREATED_DOCS.remove(DOC_ID)
+    check("I5 文档、切片、三元组全部清理",
+          q_one("SELECT COUNT(*) AS c FROM knowledge_doc WHERE id=%s", (DOC_ID,))["c"] == 0
+          and q_one("SELECT COUNT(*) AS c FROM knowledge_chunk WHERE doc_id=%s", (DOC_ID,))["c"] == 0
+          and q_one("SELECT COUNT(*) AS c FROM knowledge_triple WHERE doc_id=%s", (DOC_ID,))["c"] == 0)
+    case_ref = q_one("SELECT kb_doc_id FROM ops_case WHERE case_no=%s", (f"T-AUD-KB-{stamp}",))
+    check("I6 已发布经验案例的 kb_doc_id 被置空（不指向已删除文档）",
+          case_ref is not None and case_ref["kb_doc_id"] is None, str(case_ref))
+    st_after = call("GET", "/ai/status", ADM)[2] or {}
+    check("I7 AI 服务文档/切片计数回到基线",
+          st_after.get("docs") == BASE_DOCS and st_after.get("chunks") == BASE_CHUNKS,
+          f"docs={st_after.get('docs')} chunks={st_after.get('chunks')} base={BASE_DOCS}/{BASE_CHUNKS}")
 
 except Exception as e:
     import traceback
