@@ -1,7 +1,7 @@
 ﻿# ============================================================
 # 12 自动探测硬件并选择本地 LLM 推理后端
 # 规则（NVIDIA 优先）：
-#   1) 检测到 NVIDIA GPU            -> llama.cpp / Qwen（原方案，:11434）
+#   1) 检测到 NVIDIA GPU            -> llama.cpp / Qwen（CUDA GPU，:11434；CUDA 版缺失时回退 CPU 版并提示）
 #   2) 无 NVIDIA 但检测到 Intel CPU/显卡 -> OpenVINO（:11435）
 #   3) 两者都没有                    -> 回退 llama.cpp CPU（:11434）
 #   说明：同时有 Intel 与 NVIDIA 时按 NVIDIA 优先走 llama.cpp；OpenVINO 模型或环境缺失时回退 llama.cpp。
@@ -28,8 +28,8 @@ function Select-LlmBackend([bool]$hasIntel, [bool]$hasNvidia, [string]$manual) {
         return @($manual, "手动指定 -Backend $manual")
     }
     if ($hasNvidia) {
-        if ($hasIntel) { return @('llama', '检测到 NVIDIA GPU（同时有 Intel，按 NVIDIA 优先）→ llama.cpp / Qwen 原方案') }
-        return @('llama', '检测到 NVIDIA GPU（无 Intel）→ llama.cpp / Qwen 原方案')
+        if ($hasIntel) { return @('llama', '检测到 NVIDIA GPU（同时有 Intel，按 NVIDIA 优先）→ llama.cpp / Qwen（CUDA GPU）') }
+        return @('llama', '检测到 NVIDIA GPU（无 Intel）→ llama.cpp / Qwen（CUDA GPU）')
     }
     if ($hasIntel) {
         return @('openvino', '未检测到 NVIDIA，检测到 Intel CPU/显卡 → OpenVINO')
@@ -67,10 +67,13 @@ $hasIntelGpu = [bool]($gpuNames | Where-Object { $_ -match 'Intel' })
 $hasIntel = $hasIntelCpu -or $hasIntelGpu
 $hasNvidia = [bool]($gpuNames | Where-Object { $_ -match 'NVIDIA' })
 $nvidiaSmiInfo = ''
+$smiPath = $null
 $smi = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
-if ($smi) {
+if ($smi) { $smiPath = $smi.Source }
+elseif (Test-Path 'C:\Windows\System32\nvidia-smi.exe') { $smiPath = 'C:\Windows\System32\nvidia-smi.exe' }
+if ($smiPath) {
     try {
-        $out = & $smi.Source '--query-gpu=name,memory.total' '--format=csv,noheader' 2>$null
+        $out = & $smiPath '--query-gpu=name,memory.total' '--format=csv,noheader' 2>$null
         if ($LASTEXITCODE -eq 0 -and $out) {
             $hasNvidia = $true
             $nvidiaSmiInfo = ($out | Out-String).Trim()
@@ -87,9 +90,19 @@ $ovPy = Join-Path $Repo '.runtime\ov-venv\Scripts\python.exe'
 $ovModel = Join-Path $FtDir 'models\aiops-qwen3b-ov-int4'
 $ggufModel = Join-Path $FtDir 'models\aiops-qwen3b-q4_k_m.gguf'
 $oldGgufModel = Join-Path $Repo '.runtime\llm\models\qwen2.5-3b-instruct-q4_k_m.gguf'
-$llamaExe = Join-Path $Repo '.runtime\llm\llama-cpu\llama-server.exe'
+$llamaCudaExe = Join-Path $Repo '.runtime\llm\llama-cuda\llama-server.exe'
+$llamaCpuExe = Join-Path $Repo '.runtime\llm\llama-cpu\llama-server.exe'
+$hasGguf = (Test-Path $ggufModel) -or (Test-Path $oldGgufModel)
+$llamaCudaReady = $false
+if ($hasNvidia -and $hasGguf -and (Test-Path $llamaCudaExe)) {
+    try {
+        $devOut = (& $llamaCudaExe --list-devices 2>&1 | Out-String)
+        $llamaCudaReady = ($LASTEXITCODE -eq 0 -and $devOut -match 'CUDA\d*:')
+    } catch { $llamaCudaReady = $false }
+}
+$llamaExe = if ($hasNvidia -and $llamaCudaReady) { $llamaCudaExe } else { $llamaCpuExe }
 $ovReady = (Test-Path $ovPy) -and (Test-Path $ovModel)
-$llamaReady = (Test-Path $llamaExe) -and ((Test-Path $ggufModel) -or (Test-Path $oldGgufModel))
+$llamaReady = (Test-Path $llamaExe) -and $hasGguf
 
 $fallbackNote = ''
 if ($selected -eq 'openvino' -and -not $ovReady) {
@@ -102,7 +115,12 @@ if ($selected -eq 'llama' -and -not $llamaReady -and $ovReady -and $hasIntel) {
 }
 if ($selected -eq 'llama' -and -not $llamaReady) {
     $fallbackNote = "llama.cpp 可执行文件或 GGUF 缺失（$llamaExe / $ggufModel）"
+    $llamaExe = if ($hasNvidia) { $llamaCudaExe } else { $llamaCpuExe }
 }
+if ($selected -eq 'llama' -and $hasNvidia -and -not $llamaCudaReady -and -not $fallbackNote) {
+    $fallbackNote = "检测到 NVIDIA，但 CUDA 版 llama-server 不可用（$llamaCudaExe），回退 llama.cpp CPU（未使用 GPU）"
+}
+$llamaGpu = ($selected -eq 'llama' -and $hasNvidia -and $llamaCudaReady)
 
 Write-Host '================ 本地 LLM 后端自动探测 ================' -ForegroundColor Cyan
 Write-Host "CPU        : $($cpu.Name)（$($cpu.NumberOfCores) 核 / $($cpu.NumberOfLogicalProcessors) 线程）"
@@ -110,6 +128,7 @@ Write-Host "GPU        : $($gpuNames -join ' | ')"
 if ($nvidiaSmiInfo) { Write-Host "nvidia-smi : $($nvidiaSmiInfo -replace "`r?`n", ' ; ')" }
 Write-Host "Intel      : CPU=$hasIntelCpu, GPU=$hasIntelGpu"
 Write-Host "NVIDIA     : $hasNvidia"
+Write-Host "llama.cpp  : $(if ($llamaGpu) { 'CUDA GPU 可用（' + $llamaCudaExe + '）' } elseif ($hasNvidia) { 'CUDA 版不可用，将回退 CPU 版' } else { 'CPU 版' })"
 Write-Host "判定依据   : $reason"
 if ($fallbackNote) { Write-Host "回退说明   : $fallbackNote" -ForegroundColor Yellow }
 Write-Host "最终选择   : $selected" -ForegroundColor Green
@@ -124,6 +143,9 @@ if ($CheckOnly) {
         hasIntelGpu = $hasIntelGpu
         ovReady = $ovReady
         llamaReady = $llamaReady
+        llamaCudaReady = $llamaCudaReady
+        llamaGpu = $llamaGpu
+        llamaExe = $llamaExe
         reason = $reason
         fallback = $fallbackNote
     } | ConvertTo-Json -Compress
@@ -131,7 +153,7 @@ if ($CheckOnly) {
 }
 
 if ($selected -eq 'llama' -and -not $llamaReady) {
-    Write-Host '[ERROR] llama.cpp 不可用且无回退后端：请确认 .runtime\llm\llama-cpu\llama-server.exe 与 models\aiops-qwen3b-q4_k_m.gguf 存在。' -ForegroundColor Red
+    Write-Host '[ERROR] llama.cpp 不可用且无回退后端：请确认 .runtime\llm\llama-cuda|llama-cpu\llama-server.exe 与 models\aiops-qwen3b-q4_k_m.gguf 存在。' -ForegroundColor Red
     exit 1
 }
 
@@ -150,10 +172,11 @@ if ($selected -eq 'openvino') {
     $expectPattern = 'aiops-qwen3b-ov-int4@http://127.0.0.1:11435/v1'
     $switchScript = '10_switch_env_openvino.ps1'
 } else {
+    $llamaDevice = if ($llamaGpu) { 'cuda' } else { 'cpu' }
     if (Test-Path $ggufModel) {
-        Invoke-ChildScript '05_start_llama_server.ps1'
+        Invoke-ChildScript '05_start_llama_server.ps1' @('-Device', $llamaDevice)
     } else {
-        Invoke-ChildScript '05_start_llama_server.ps1' @('-ModelPath', $oldGgufModel)
+        Invoke-ChildScript '05_start_llama_server.ps1' @('-ModelPath', $oldGgufModel, '-Device', $llamaDevice)
     }
     $healthUrl = 'http://127.0.0.1:8000/health'
     $expectPattern = 'aiops-qwen3b-local@http://127.0.0.1:11434/v1'

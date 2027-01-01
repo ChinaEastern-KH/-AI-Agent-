@@ -270,9 +270,11 @@ powershell -ExecutionPolicy Bypass -File scripts\07_switch_env_back.ps1
 
 | 硬件条件 | 选择后端 | 端口 / 模型 |
 |---|---|---|
-| 有 NVIDIA GPU | llama.cpp / Qwen（原方案） | `:11434`，`aiops-qwen3b-q4_k_m.gguf`（缺失则旧版 Qwen GGUF） |
+| 有 NVIDIA GPU | llama.cpp / Qwen（**CUDA GPU**） | `:11434`，优先 `.runtime\llm\llama-cuda\llama-server.exe`（`-ngl 99`）；CUDA 版不可用时回退 `llama-cpu` 并提示 |
 | 无 NVIDIA、有 Intel CPU 或显卡 | OpenVINO | `:11435`，`models\aiops-qwen3b-ov-int4`（缺失则回退 llama.cpp） |
-| 两者都无 | llama.cpp CPU 兜底 | `:11434` |
+| 两者都无 | llama.cpp CPU 兜底 | `:11434`，`.runtime\llm\llama-cpu\llama-server.exe`（`-ngl 0`） |
+
+> CUDA 版部署（2027-01-02 补齐）：官方 `llama-b13885-bin-win-cuda-12.4-x64.zip` 解压到 `.runtime\llm\llama-cuda\`，并从 `.runtime\llm-venv\Lib\site-packages\torch\lib` 复制 `cudart64_12.dll` / `cublas64_12.dll` / `cublasLt64_12.dll` 到同目录；`llama-server.exe --list-devices` 列出 `CUDA0: NVIDIA GeForce RTX 4070 Laptop GPU` 即就绪。`05_start_llama_server.ps1` 默认 `-Device auto`：检测到可用 CUDA 版自动 `-ngl 99`，否则回退 CPU `-ngl 0`。
 
 常用命令（项目根目录执行，脚本位于 `ai-service\llm_finetune\scripts\`）：
 
@@ -294,6 +296,12 @@ powershell -ExecutionPolicy Bypass -File $s -SelfTest
 - 自动探测本机同时有 Intel+NVIDIA → 选择 `llama`，两次连续运行第二次提示「AI 服务已在 llama 后端上，无需重启」；
 - 强制 `-Backend openvino` 成功切到 `aiops-qwen3b-ov-int4@:11435`，再自动运行无参数成功切回 `aiops-qwen3b-local@:11434`；
 - PowerShell 语法检查 0 错误，文件以 UTF-8 BOM 保存（Windows PowerShell 5.1 中文兼容）。
+
+2027-01-02 补齐 CUDA GPU 实测（本机 Intel i9-13900H + RTX 4070 Laptop）：
+- `-CheckOnly` 输出 `llamaGpu=true`、`llamaCudaReady=true`、`llamaExe=...\.runtime\llm\llama-cuda\llama-server.exe`；
+- 停掉旧 CPU 版后由 `05_start_llama_server.ps1 -Device cuda -NgL 99` 启动，`nvidia-smi --query-compute-apps` 可见 `llama-server.exe`（PID 41356），显存占用由约 1.5GB 升至 3.87GB；
+- 同一问题 64 tokens：CPU 版热身后 3.87s → CUDA 版 0.95~1.09s；流式 32 tokens 0.49s；AI `/ai/ask` 5.96s、`/ai/ask/stream` 153 个 SSE 事件 3.95s，`mode=llm:aiops-qwen3b-local@http://127.0.0.1:11434/v1`；
+- `12_auto_select_backend.ps1` 再次运行提示「AI 服务已在 llama 后端上，无需重启」，幂等。
 
 ---
 

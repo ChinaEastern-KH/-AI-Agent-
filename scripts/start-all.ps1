@@ -246,13 +246,22 @@ if (Test-Path $autoBackendScript) {
     if (Test-Port 11434) {
         Write-Host '本地大模型已在运行'
     } else {
-        $llamaExe = Join-Path $Root '.runtime\llm\llama-cpu\llama-server.exe'
-        $llamaModel = Join-Path $Root '.runtime\llm\models\qwen2.5-3b-instruct-q4_k_m.gguf'
-        if ((Test-Path $llamaExe) -and (Test-Path $llamaModel)) {
-            Start-Process -FilePath $llamaExe -ArgumentList '-m', "`"$llamaModel`"", '--host', '127.0.0.1', '--port', '11434', '-c', '4096', '-t', '8', '--no-warmup' -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Logs 'llama-server.out.log') -RedirectStandardError (Join-Path $Logs 'llama-server.err.log') | Out-Null
-            if (Wait-Http 'http://127.0.0.1:11434/health' 120 'llama-server') { Write-Host '本地大模型已启动' }
+        $startLlamaScript = Join-Path $Root 'ai-service\llm_finetune\scripts\05_start_llama_server.ps1'
+        if (Test-Path $startLlamaScript) {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $startLlamaScript
+            if ($LASTEXITCODE -ne 0) { Write-Host '[WARN] llama-server 启动失败，AI 将按 .env 降级抽取式生成' -ForegroundColor Yellow }
         } else {
-            Write-Host '[SKIP] 未找到本地 llama-server，AI 生成按 ai-service\.env 的 LLM 配置执行（未配置 Key 则走抽取式）' -ForegroundColor Yellow
+            $llamaExe = Join-Path $Root '.runtime\llm\llama-cuda\llama-server.exe'
+            if (-not (Test-Path $llamaExe)) { $llamaExe = Join-Path $Root '.runtime\llm\llama-cpu\llama-server.exe' }
+            $llamaModel = Join-Path $Root '.runtime\llm\models\qwen2.5-3b-instruct-q4_k_m.gguf'
+            if ((Test-Path $llamaExe) -and (Test-Path $llamaModel)) {
+                $llamaArgs = @('-m', "`"$llamaModel`"", '--host', '127.0.0.1', '--port', '11434', '-c', '4096', '-t', '8', '--no-warmup')
+                if ($llamaExe -match 'llama-cuda') { $llamaArgs += @('-ngl', '99') }
+                Start-Process -FilePath $llamaExe -ArgumentList $llamaArgs -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Logs 'llama-server.out.log') -RedirectStandardError (Join-Path $Logs 'llama-server.err.log') | Out-Null
+                if (Wait-Http 'http://127.0.0.1:11434/health' 120 'llama-server') { Write-Host '本地大模型已启动' }
+            } else {
+                Write-Host '[SKIP] 未找到本地 llama-server，AI 生成按 ai-service\.env 的 LLM 配置执行（未配置 Key 则走抽取式）' -ForegroundColor Yellow
+            }
         }
     }
 }

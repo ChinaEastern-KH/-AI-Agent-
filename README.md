@@ -31,7 +31,7 @@ powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1
 > ```
 > 启用后后端地址为 `https://127.0.0.1:8443/api`，将 `miniprogram/utils/request.js` 的 `BASE_URL` 与前端代理目标改为该地址即可；默认仍为 HTTP 8080，不影响本地演示。
 
-> **本地大模型后端自动选择**：`start-all.ps1` 第 5 步调用 `ai-service\llm_finetune\scripts\12_auto_select_backend.ps1`，自动探测硬件：检测到 **NVIDIA GPU → llama.cpp / Qwen 方案（:11434，同时有 Intel 时 NVIDIA 优先）**；无 NVIDIA 但检测到 **Intel CPU/显卡 → OpenVINO（:11435）**；两者都没有回退 llama.cpp CPU。对应模型与运行时不随仓库分发（`.gitignore` 忽略），缺失时脚本会提示并回退/跳过，AI 服务按 `ai-service\.env` 配置运行（未配置 Key 则自动回退抽取式生成）。可手动强制或查看判定：`powershell -ExecutionPolicy Bypass -File ai-service\llm_finetune\scripts\12_auto_select_backend.ps1 -CheckOnly`（只探测）、`-Backend openvino` / `-Backend llama`（强制切换）、`-SelfTest`（规则自测）。
+> **本地大模型后端自动选择**：`start-all.ps1` 第 5 步调用 `ai-service\llm_finetune\scripts\12_auto_select_backend.ps1`，自动探测硬件：检测到 **NVIDIA GPU → llama.cpp / Qwen CUDA GPU 方案（:11434，`.runtime\llm\llama-cuda`，`-ngl 99`；同时有 Intel 时 NVIDIA 优先）**；无 NVIDIA 但检测到 **Intel CPU/显卡 → OpenVINO（:11435）**；两者都没有回退 llama.cpp CPU（`.runtime\llm\llama-cpu`，`-ngl 0`）。CUDA 版缺失时会提示并回退 CPU 版。对应模型与运行时不随仓库分发（`.gitignore` 忽略），缺失时脚本会提示并回退/跳过，AI 服务按 `ai-service\.env` 配置运行（未配置 Key 则自动回退抽取式生成）。可手动强制或查看判定：`powershell -ExecutionPolicy Bypass -File ai-service\llm_finetune\scripts\12_auto_select_backend.ps1 -CheckOnly`（只探测，含 `llamaGpu` 字段）、`-Backend openvino` / `-Backend llama`（强制切换）、`-SelfTest`（规则自测）。
 
 启动完成后访问：
 
@@ -188,7 +188,7 @@ powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1
 
 - **前端提示网络异常 / 后端没起**：看 `.runtime\logs\backend.err.log`；8080 被占用先跑 `stop-all.ps1`。
 - **页面显示 AI 离线**：AI 服务首次启动要加载 m3e-base（约 15–60 秒），稍等刷新；失败看 `.runtime\logs\ai.err.log`。业务功能不依赖 AI。
-- **AI 诊断回答慢（30~90 秒）或提示超时**：说明当前走的是本地 3B 模型（CPU 推理本身较慢），启动脚本会按硬件自动拉起 llama-server（NVIDIA 机器）或 OpenVINO 服务（仅 Intel 机器）；确认对应 `/health` 返回 `{"status":"ok"}`。若本地推理服务未启动或超时，AI 服务会自动回退抽取式生成（秒级），不会报错。本机当前 `.env` 按 NVIDIA 优先指向 llama.cpp 本地微调模型；切到 OpenVINO 做对比时同样为本地 CPU 推理（约 45 秒/题）。运行配置已全面本地化（`LLM_LOCAL_ONLY=true`），不再接入云端大模型。
+- **AI 诊断回答慢或提示超时**：确认对应 `/health` 返回 `{"status":"ok"}`。含 NVIDIA 的机器自动用 CUDA 版 llama-server（`.runtime\llm\llama-cuda`，`-ngl 99`），本机实测 64 tokens 约 1 秒、`/ai/ask` 约 6 秒；仅 Intel 机器自动用 OpenVINO CPU（较慢），没有 NVIDIA/Intel 时回退 llama.cpp CPU。若 CUDA 版缺失会回退 CPU 版并给出提示；本地推理服务未启动或超时则自动回退抽取式生成（秒级），不会报错。切到 OpenVINO 做对比时为本地 CPU 推理（约 45 秒/题）。运行配置已全面本地化（`LLM_LOCAL_ONLY=true`），不再接入云端大模型。
 - **知识库「已索引」为 0**：执行过 `init-db.ps1` 重置后需要重建索引——管理员登录后台「知识库管理 -> 重建向量索引」，或 `POST /api/knowledge/reindex`（需 ADMIN Token）；AI 服务重启时若发现向量库为空也会自动重建。
 - **小程序请求失败**：确认已勾选「不校验合法域名」；真机联调运行 `scripts\set-miniprogram-host.ps1`（自动把电脑局域网 IP 写入 `miniprogram\config.local.js`，默认留空走 `127.0.0.1`；可 `-HostIp` 手动指定、`-Reset` 恢复、`-AppId wx...` 写入真实 AppID），并确认 Windows 防火墙允许 8080 端口入站（`-AddFirewallRule` 可由管理员终端自动放行）。本机已安装微信开发者工具 `2.02.2612020`，并已在模拟器验证 8 页（登录、工作台、设备台账、故障上报、工单、工单详情、AI 流式问答、我的）；若设备台账为空，检查是否把空关键字当作 `keyword=undefined` 传给 `/api/devices`（2026-12-30 已修复）。
 - **上传的图片在哪**：`backend/uploads/`，经后端静态映射 `/uploads/**` 访问，前端 Vite 已代理 `/uploads`。
